@@ -1,0 +1,46 @@
+name: jefz
+on: push
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Kunci tanda tangan tetap
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -keystore debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug"
+            git config user.name jefz
+            git config user.email jefz@users.noreply.github.com
+            git add debug.keystore
+            git commit -m kunci
+            git push
+          fi
+          K="${ANDROID_USER_HOME:-$HOME/.android}"
+          mkdir -p "$K" && cp debug.keystore "$K/"
+      - name: Ekstrak proyek
+        id: p
+        run: |
+          mkdir /tmp/p && unzip -q project.zip -d /tmp/p
+          f=$(find /tmp/p \( -name settings.gradle -o -name settings.gradle.kts \) -not -path '*/__MACOSX/*' | awk '{print length, $0}' | sort -n | head -1 | cut -d' ' -f2-)
+          if [ -z "$f" ]; then echo "error: settings.gradle tidak ditemukan di ZIP"; exit 1; fi
+          d=$(dirname "$f")
+          v=$(sed -n 's/.*gradle-\([0-9.]*\)-.*/\1/p' "$d/gradle/wrapper/gradle-wrapper.properties" 2>/dev/null || true)
+          echo "dir=$d" >> "$GITHUB_OUTPUT"
+          echo "ver=${v:-8.9}" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ steps.p.outputs.ver }}
+      - name: Build APK
+        working-directory: ${{ steps.p.outputs.dir }}
+        run: gradle assembleDebug --build-cache
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: /tmp/p/**/build/outputs/apk/**/*.apk
+          retention-days: 1

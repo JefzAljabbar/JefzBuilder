@@ -1,0 +1,27 @@
+plugins { id "com.android.application" }
+
+android {
+    namespace "com.jefz.builder"
+    compileSdk 34
+    defaultConfig {
+        applicationId "com.jefz.builder"
+        minSdk 26
+        targetSdk 34
+        versionCode 2
+        versionName "1.1"
+        ndk { abiFilters "arm64-v8a" }
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+    // aapt2 harus diekstrak agar bisa dijalankan
+    packaging {
+        jniLibs { useLegacyPackaging true }
+        resources { excludes += ["META-INF/*.SF", "META-INF/*.RSA", "META-INF/*.DSA", "META-INF/DEPENDENCIES", "about.html", "plugin.properties"] }
+    }
+    lint { checkReleaseBuilds false; abortOnError false }
+}
+
+dependencies {
+    implementation "org.eclipse.jdt.core.compiler:ecj:4.6.1"
+    implementation "com.android.tools:r8:8.5.35"
+    implementation "com.android.tools.build:apksig:8.5.2"
+}

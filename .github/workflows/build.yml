@@ -1,0 +1,26 @@
+name: Build JefzBuilder
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.7" }
+      - name: Siapkan mesin build offline
+        run: |
+          SDK=$ANDROID_HOME
+          yes | $SDK/cmdline-tools/latest/bin/sdkmanager "platforms;android-34" "build-tools;34.0.0" > /dev/null || true
+          mkdir -p app/src/main/assets app/src/main/jniLibs/arm64-v8a
+          cp $SDK/platforms/android-34/android.jar app/src/main/assets/
+          cp $SDK/build-tools/34.0.0/core-lambda-stubs.jar app/src/main/assets/
+          curl -fL -o /tmp/tools.zip https://github.com/lzhiyong/android-sdk-tools/releases/download/35.0.2/android-sdk-tools-static-aarch64.zip
+          unzip -j /tmp/tools.zip build-tools/aapt2 -d /tmp/t
+          cp /tmp/t/aapt2 app/src/main/jniLibs/arm64-v8a/libaapt2.so
+      - run: gradle :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JefzBuilder-apk
+          path: app/build/outputs/apk/debug/*.apk
