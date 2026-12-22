@@ -3,6 +3,8 @@ on: [push, workflow_dispatch]
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -19,8 +21,20 @@ jobs:
           curl -fL -o /tmp/tools.zip https://github.com/lzhiyong/android-sdk-tools/releases/download/35.0.2/android-sdk-tools-static-aarch64.zip
           unzip -j /tmp/tools.zip build-tools/aapt2 -d /tmp/t
           cp /tmp/t/aapt2 app/src/main/jniLibs/arm64-v8a/libaapt2.so
-      - run: gradle :app:assembleDebug
-      - uses: actions/upload-artifact@v4
-        with:
-          name: JefzBuilder-apk
-          path: app/build/outputs/apk/debug/*.apk
+      - name: Kunci release (dibuat sekali, lalu dipakai terus)
+        run: |
+          if [ ! -f release.keystore ]; then
+            keytool -genkeypair -keystore release.keystore -storepass jefzbuilder -keypass jefzbuilder -alias jefz -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Jefz"
+            git config user.name jefz
+            git config user.email jefz@users.noreply.github.com
+            git add -f release.keystore
+            git commit -m "kunci release"
+            git push
+          fi
+      - run: gradle :app:assembleRelease
+      - name: Terbitkan ke Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk JefzBuilder.apk
+          gh release create "v1.1-${{ github.run_number }}" JefzBuilder.apk --title "JefzBuilder 1.1 (${{ github.run_number }})" --notes "APK release" --target "$(git rev-parse HEAD)"
