@@ -50,10 +50,10 @@ class Cloud {
 
         log.add("[3/4] Build di GitHub...");
         long start = System.currentTimeMillis();
-        String last = "";
+        String last = "", lastStep = "";
         JSONObject run;
         while (true) {
-            Thread.sleep(6000);
+            Thread.sleep(5000);
             long sec = (System.currentTimeMillis() - start) / 1000;
             if (sec > 30 * 60) throw new Exception("Lebih dari 30 menit, cek tab Actions");
             JSONArray runs;
@@ -68,6 +68,8 @@ class Cloud {
             String st = run.getString("status");
             if (!st.equals(last)) { log.add("Status: " + st + " (" + sec + " dtk)"); last = st; }
             if (st.equals("completed")) break;
+            String now = current(run.getLong("id"));
+            if (!now.isEmpty() && !now.equals(lastStep)) { log.step(now); lastStep = now; }
         }
         long id = run.getLong("id");
         if (!run.getString("conclusion").equals("success")) throw new Exception("Build error:\n" + errors(id));
@@ -91,6 +93,20 @@ class Cloud {
         }
         if (out == null) throw new Exception("Artifact tidak berisi APK");
         return out;
+    }
+
+    // nama langkah yang sedang berjalan di GitHub
+    String current(long runId) {
+        try {
+            JSONArray jobs = json("GET", base + "/actions/runs/" + runId + "/jobs", null).getJSONArray("jobs");
+            if (jobs.length() == 0) return "Menunggu server GitHub";
+            JSONArray steps = jobs.getJSONObject(0).optJSONArray("steps");
+            for (int i = 0; steps != null && i < steps.length(); i++) {
+                JSONObject s = steps.getJSONObject(i);
+                if (s.getString("status").equals("in_progress")) return s.getString("name");
+            }
+        } catch (Exception ignored) { }
+        return "";
     }
 
     JSONObject item(String path, byte[] data) throws Exception {
@@ -124,12 +140,16 @@ class Cloud {
     }
 
     InputStream open(String method, String url, JSONObject body) throws Exception {
+        return open(method, url, body, "application/vnd.github+json");
+    }
+
+    InputStream open(String method, String url, JSONObject body, String accept) throws Exception {
         HttpURLConnection h = (HttpURLConnection) new URL(url).openConnection();
         h.setRequestMethod(method);
         h.setConnectTimeout(20000); h.setReadTimeout(120000);
         h.setInstanceFollowRedirects(false);
         h.setRequestProperty("Authorization", "Bearer " + token);
-        h.setRequestProperty("Accept", "application/vnd.github+json");
+        h.setRequestProperty("Accept", accept);
         h.setRequestProperty("User-Agent", "JefzBuilder");
         if (body != null) {
             h.setDoOutput(true);

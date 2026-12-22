@@ -17,7 +17,7 @@ import java.util.regex.*;
 import java.util.zip.*;
 
 class Builder {
-    interface Log { void add(String s); }
+    interface Log { void add(String s); default void step(String s) {} }
     final Context c; final Log log;
     Builder(Context c, Log log) { this.c = c; this.log = log; }
 
@@ -119,6 +119,31 @@ class Builder {
         sign(unsigned, out, Integer.parseInt(min));
         delete(work);
         return out;
+    }
+
+    // null = bisa offline, selain itu alasan harus online
+    static String needsCloud(Context c, File zip) throws IOException {
+        File dir = new File(c.getCacheDir(), "detect");
+        delete(dir); dir.mkdirs();
+        try (InputStream in = new FileInputStream(zip)) { unzip(in, dir); }
+        try {
+            List<File> all = new ArrayList<>();
+            walk(dir, "", all);
+            all.removeIf(f -> f.getPath().contains("/build/") || f.getPath().contains("__MACOSX"));
+            int manifests = 0;
+            for (File f : all) {
+                String n = f.getName();
+                if (n.endsWith(".kt")) return "Kotlin";
+                if (n.equals("CMakeLists.txt") || n.equals("Android.mk")) return "kode C/C++";
+                if (f.getPath().endsWith("src/main/AndroidManifest.xml")) manifests++;
+                if (!n.equals("build.gradle") && !n.equals("build.gradle.kts")) continue;
+                String g = read(f);
+                if (Pattern.compile("(?m)^\\s*(implementation|api|kapt|ksp|annotationProcessor|compileOnly)\\b(?!.*(fileTree|files\\())").matcher(g).find()) return "dependency Maven";
+                if (Pattern.compile("externalNativeBuild|buildConfigField|resValue|manifestPlaceholders|productFlavors|buildFeatures").matcher(g).find()) return "konfigurasi Gradle khusus";
+            }
+            if (manifests > 1) return "multi-modul";
+            return findManifest(dir) == null ? "struktur tidak dikenal" : null;
+        } finally { delete(dir); }
     }
 
     void aapt2(String... args) throws Exception {
