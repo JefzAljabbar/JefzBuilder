@@ -6,7 +6,7 @@ import org.json.*;
 
 // pantau semua repo yang di-push 24 jam terakhir (hanya membaca)
 class Monitor extends Gh {
-    static class Item { String repo, text, url, token, pushed; boolean busy; Map<String, String> links = new LinkedHashMap<>(); List<Apk> apks = new ArrayList<>(); }
+    static class Item { String repo, text, url, token, pushed; boolean busy; long runId; android.graphics.Bitmap icon; Map<String, String> links = new LinkedHashMap<>(); List<Apk> apks = new ArrayList<>(); }
     // hasil yang tidak berubah tidak diambil ulang, agar hemat kuota API
     static final Map<String, Item> cache = new java.util.concurrent.ConcurrentHashMap<>();
     Monitor(Context c, String token, Builder.Log log) { super(c, token, log); }
@@ -39,11 +39,12 @@ class Monitor extends Gh {
         Item i = busy ? null : cache.get(key);
         if (i != null) return i;
         i = new Item();
-        i.repo = full; i.pushed = pushed; i.token = token; i.busy = busy; i.url = r.getString("html_url");
+        i.runId = run == null ? 0 : run.getLong("id"); i.repo = full; i.pushed = pushed; i.token = token; i.busy = busy; i.url = r.getString("html_url");
         if (busy) {
             base = API + "/repos/" + full;
             i.url = run.getString("html_url");
             i.text = "🟡 Proses: " + current(run.getLong("id"));
+            i.icon = saved(full);
             return i;
         }
         boolean failed = run != null && "failure".equals(run.optString("conclusion"));
@@ -63,10 +64,53 @@ class Monitor extends Gh {
         else if (!i.links.isEmpty()) i.text = "🌐 Web aktif";
         else i.text = "✅ Upload berhasil";
         for (Map.Entry<String, String> l : i.links.entrySet()) i.text += "\n" + l.getValue() + ": " + l.getKey();
+        i.icon = saved(full);
+        if (i.icon == null && !i.apks.isEmpty()) i.icon = launcher(full, r.optString("default_branch", "main"));
         // jangan disimpan bila baru di-push: deploy bisa muncul belakangan
         boolean fresh = pushed.compareTo(java.time.Instant.now().minusSeconds(600).toString()) > 0;
         if (!i.busy && !fresh) cache.put(key, i);
         return i;
+    }
+
+    // ikon dari APK yang pernah diunduh
+    static java.io.File iconFile(Context c, String repo) { return new java.io.File(c.getFilesDir(), "icon_" + Store.safe(repo) + ".png"); }
+    android.graphics.Bitmap saved(String repo) { return android.graphics.BitmapFactory.decodeFile(iconFile(c, repo).getPath()); }
+
+    // ikon launcher dari source di repo
+    android.graphics.Bitmap launcher(String full, String branch) {
+        try {
+            JSONArray t = json("GET", API + "/repos/" + full + "/git/trees/" + android.net.Uri.encode(branch) + "?recursive=1", null).getJSONArray("tree");
+            String url = null; long size = 0;
+            for (int k = 0; k < t.length(); k++) {
+                JSONObject x = t.getJSONObject(k);
+                if (x.getString("path").matches("(?i).*(mipmap|drawable)[^/]*/ic_launcher\\.(png|webp)") && x.optLong("size") > size) {
+                    size = x.optLong("size"); url = x.getString("url");
+                }
+            }
+            if (url == null) return null;
+            try (java.io.InputStream in = open("GET", url, null, "application/vnd.github.raw+json")) {
+                return android.graphics.BitmapFactory.decodeStream(in);
+            }
+        } catch (Exception e) { return null; }
+    }
+
+    // rincian job & langkah sebuah run
+    String steps(String full, long runId) throws Exception {
+        JSONArray jobs = json("GET", API + "/repos/" + full + "/actions/runs/" + runId + "/jobs", null).getJSONArray("jobs");
+        StringBuilder b = new StringBuilder();
+        for (int k = 0; k < jobs.length(); k++) {
+            JSONObject j = jobs.getJSONObject(k);
+            b.append(j.getString("name")).append('\n');
+            JSONArray st = j.optJSONArray("steps");
+            for (int n = 0; st != null && n < st.length(); n++) {
+                JSONObject x = st.getJSONObject(n);
+                String state = x.getString("status"), end = x.optString("conclusion");
+                b.append(state.equals("in_progress") ? "⏳ " : !state.equals("completed") ? "○ " : end.equals("success") ? "✅ " : end.equals("skipped") ? "⏭ " : "❌ ")
+                 .append(x.getString("name")).append('\n');
+            }
+            b.append('\n');
+        }
+        return b.length() == 0 ? "Menunggu server GitHub..." : b.toString().trim();
     }
 
     // alamat GitHub Pages, termasuk domain sendiri bila token boleh membacanya
