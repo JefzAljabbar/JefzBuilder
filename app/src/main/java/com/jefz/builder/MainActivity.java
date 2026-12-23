@@ -18,7 +18,7 @@ public class MainActivity extends Activity implements Builder.Log {
     static final int APP_ICON = android.R.drawable.ic_menu_manage;
     Ui ui; FrameLayout root; View home; LinearLayout page, tabs; int tab; Web web;
     final android.webkit.WebView[] webs = new android.webkit.WebView[2];
-    Map<String, List<Gh.Apk>> remote; boolean scanning; TextView scanText; int skipped;
+    List<Monitor.Item> remote; boolean scanning;
     LinearLayout feed; boolean watching;
     TextView status, step, timer, mode, log; Ui.Wave wave; ScrollView logBox;
     File apk, pending, saving, installing; String openPkg;
@@ -249,48 +249,62 @@ public class MainActivity extends Activity implements Builder.Log {
         else super.onBackPressed();
     }
 
-    // ---------- APK dari semua repo ----------
+    // ---------- semua repo, dikelompokkan ----------
+    static final String[] GROUPS = {"APK", "Halaman", "Lainnya"};
+    int group;
+
     void showRemote() {
         openPkg = null;
-        LinearLayout list = newPage("APK di GitHub");
-        list.addView(ui.pill("Muat ulang", Ui.PRIMARY, Ui.WHITE, x -> scan()), ui.margin(12));
-        scanText = ui.text(scanning ? "Memeriksa repo..." : "", 13, Ui.MUTED, false); list.addView(scanText, ui.margin(8));
+        LinearLayout list = newPage("GitHub");
+        LinearLayout bar = new LinearLayout(this);
+        for (int g = 0; g < GROUPS.length; g++) {
+            final int n = g;
+            int count = 0;
+            if (remote != null) for (Monitor.Item i : remote) if (in(i, n)) count++;
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1); lp.setMargins(ui.dp(3), 0, ui.dp(3), 0);
+            bar.addView(ui.pill(GROUPS[n] + " " + count, group == n ? Ui.PRIMARY : Ui.CARD, group == n ? Ui.WHITE : Ui.ON, x -> { group = n; showRemote(); }), lp);
+        }
+        list.addView(bar, ui.margin(12));
+        list.addView(ui.pill(scanning ? "Memuat..." : "Muat ulang", Ui.BOX, Ui.ON, x -> scan()), ui.margin(8));
         if (remote == null) { if (!scanning) scan(); return; }
-        if (skipped > 0) scanText.setText("Sebagian data tidak terbaca. Token perlu izin Contents dan Actions.");
-        else if (remote.isEmpty()) scanText.setText("Tidak ada APK di repo.");
-        for (Map.Entry<String, List<Gh.Apk>> e : remote.entrySet())
-            list.addView(item(null, e.getKey(), "📁 " + e.getValue().size() + " APK / artifact",
-                    x -> showRepo(e.getKey(), e.getValue())), ui.margin(10));
+        int shown = 0;
+        for (Monitor.Item i : remote) if (in(i, group)) { list.addView(row(i, group == 0), ui.margin(10)); shown++; }
+        if (shown == 0) list.addView(ui.text("Belum ada.", 14, Ui.MUTED, false), ui.margin(14));
     }
 
-    void showRepo(String repo, List<Gh.Apk> apks) {
-        LinearLayout list = newPage(repo);
-        openPkg = repo;
-        for (Gh.Apk a : apks) {
-            String sub = a.info + (a.date.length() >= 10 ? " • " + a.date.substring(0, 10) : "") + " • " + a.size / 1024 + " KB";
-            View row = item(null, a.name, sub, x -> fetch(a)); downButton(row, x -> fetch(a));
-            list.addView(row, ui.margin(10));
-        }
+    boolean in(Monitor.Item i, int g) {
+        if (g == 0) return !i.apks.isEmpty();
+        if (g == 1) return !i.links.isEmpty();
+        return i.apks.isEmpty() && i.links.isEmpty();
     }
 
     void scan() {
         if (token().isEmpty()) { askToken(); return; }
         if (scanning) return;
-        scanning = true; scanText.setText("Memeriksa repo...");
+        scanning = true;
+        if (tab == 2) showRemote();
         new Thread(() -> {
-            Map<String, List<Gh.Apk>> m = null; String error = null;
-            Gh g = new Gh(this, token(), s -> runOnUiThread(() -> scanText.setText(s)));
-            try { m = g.scan(); } catch (Exception e) { error = e.getMessage(); }
-            final Map<String, List<Gh.Apk>> res = m; final String err = error;
+            List<Monitor.Item> all = new ArrayList<>(); String failed = null;
+            for (String t : tokens())
+                try { all.addAll(new Monitor(this, t, s -> {}).latest(true)); } catch (Exception e) { failed = e.getMessage(); }
+            all.sort((a, b) -> b.pushed.compareTo(a.pushed));
+            final String err = failed;
             runOnUiThread(() -> {
                 scanning = false;
-                if (res != null) { remote = res; skipped = g.skipped; if (tab == 2 && openPkg == null) showRemote(); }
-                else { scanText.setText(""); alert("Gagal memuat", err); }
+                if (!all.isEmpty() || err == null) remote = all;
+                else remote = new ArrayList<>();
+                if (tab == 2) showRemote();
+                if (err != null) alert("Gagal memuat", err);
             });
         }).start();
     }
 
-    void fetch(Gh.Apk a) { fetch(a, token(), null); }
+    View row(Monitor.Item i, boolean download) {
+        android.graphics.drawable.Drawable d = i.icon == null ? null : new android.graphics.drawable.BitmapDrawable(getResources(), i.icon);
+        View card = item(d, i.repo, i.text, x -> { if (i.busy) detail(i); else open(i); });
+        if (download && !i.apks.isEmpty()) downButton(card, x -> { if (i.apks.size() == 1) fetch(i.apks.get(0), i); else open(i); });
+        return card;
+    }
 
     void fetch(Gh.Apk a, Monitor.Item i) { fetch(a, i.token, i.repo); }
 
@@ -343,13 +357,12 @@ public class MainActivity extends Activity implements Builder.Log {
         List<Monitor.Item> res = BuildService.items; String err = BuildService.error;
         if (res == null) { if (err != null) step.setText("Gagal cek: " + err); return; }
         feed.removeAllViews(); boolean busy = false;
+        String recent = java.time.Instant.now().minusSeconds(3600).toString();
         for (Monitor.Item i : res) {
             busy |= i.busy;
-            android.graphics.drawable.Drawable d = i.icon == null ? null : new android.graphics.drawable.BitmapDrawable(getResources(), i.icon);
-            View card = item(d, i.repo, i.text, x -> { if (i.busy) detail(i); else open(i); });
-            if (!i.apks.isEmpty()) downButton(card, x -> { if (i.apks.size() == 1) fetch(i.apks.get(0), i); else open(i); });
-            feed.addView(card, ui.margin(8));
+            if (i.busy || i.done.compareTo(recent) > 0) feed.addView(row(i, true), ui.margin(8));
         }
+        if (feed.getChildCount() == 0) feed.addView(ui.text("Tidak ada proses. Daftar lengkap ada di tab GitHub.", 13, Ui.MUTED, false), ui.margin(12));
         wave.running(busy, busy ? 0 : 1);
         status.setText(busy ? "Sedang membangun" : "Memantau GitHub");
         step.setText((err == null ? "" : "Ada akun gagal dicek. ") + "Diperbarui " + new java.text.SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date()));

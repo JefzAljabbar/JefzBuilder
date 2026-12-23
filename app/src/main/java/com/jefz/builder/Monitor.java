@@ -6,19 +6,23 @@ import org.json.*;
 
 // pantau semua repo yang di-push 24 jam terakhir (hanya membaca)
 class Monitor extends Gh {
-    static class Item { String repo, text, url, token, pushed; boolean busy; long runId; android.graphics.Bitmap icon; Map<String, String> links = new LinkedHashMap<>(); List<Apk> apks = new ArrayList<>(); }
+    static class Item { String repo, text, url, token, pushed, done = ""; boolean busy; long runId; android.graphics.Bitmap icon; Map<String, String> links = new LinkedHashMap<>(); List<Apk> apks = new ArrayList<>(); }
     // hasil yang tidak berubah tidak diambil ulang, agar hemat kuota API
     static final Map<String, Item> cache = new java.util.concurrent.ConcurrentHashMap<>();
     Monitor(Context c, String token, Builder.Log log) { super(c, token, log); }
 
-    List<Item> latest() throws Exception {
+    List<Item> latest() throws Exception { return latest(false); }
+
+    // all = semua repo, selain itu hanya yang di-push 24 jam terakhir
+    List<Item> latest(boolean all) throws Exception {
         List<Item> out = new ArrayList<>();
         String since = java.time.Instant.now().minusSeconds(86400).toString();
-        JSONArray repos = new JSONArray(text(API + "/user/repos?per_page=50&sort=pushed"));
+        for (int page = 1; page <= (all ? 10 : 1); page++) {
+        JSONArray repos = new JSONArray(text(API + "/user/repos?per_page=50&sort=pushed&page=" + page));
         for (int k = 0; k < repos.length(); k++) {
             JSONObject r = repos.getJSONObject(k);
             String pushed = r.optString("pushed_at");
-            if (k >= 3 && pushed.compareTo(since) < 0) break;
+            if (!all && k >= 3 && pushed.compareTo(since) < 0) break;
             if (r.getString("name").equals(REPO)) continue;
             try { out.add(check(r, pushed)); }
             catch (Exception e) {
@@ -26,6 +30,8 @@ class Monitor extends Gh {
                 i.repo = r.getString("full_name"); i.pushed = pushed; i.token = token; i.text = "⚠️ Gagal dicek, dicoba lagi";
                 out.add(i);
             }
+        }
+        if (repos.length() < 50) break;
         }
         return out;
     }
@@ -64,6 +70,8 @@ class Monitor extends Gh {
         else if (!i.links.isEmpty()) i.text = "🌐 Web aktif";
         else i.text = "✅ Upload berhasil";
         for (Map.Entry<String, String> l : i.links.entrySet()) i.text += "\n" + l.getValue() + ": " + l.getKey();
+        i.done = run == null ? pushed : run.optString("updated_at");
+        if (pushed.compareTo(i.done) > 0) i.done = pushed;
         i.icon = saved(full);
         if (i.icon == null && !i.apks.isEmpty()) i.icon = launcher(full, r.optString("default_branch", "main"));
         // jangan disimpan bila baru di-push: deploy bisa muncul belakangan
