@@ -278,9 +278,24 @@ public class MainActivity extends Activity implements Builder.Log {
         list.addView(ui.pill(scanning ? "Memuat..." : "Muat ulang", Ui.BOX, Ui.ON, x -> scan()), ui.margin(8));
         if (scanning) { scanView = ui.text(scanInfo, 13, Ui.MUTED, false); list.addView(scanView, ui.margin(10)); }
         if (remote == null) { if (!scanning) scan(); return; }
-        int shown = 0;
-        for (Monitor.Item i : remote) if (in(i, group)) { list.addView(row(i, false), ui.margin(10)); shown++; }
-        if (shown == 0) list.addView(ui.text("Belum ada.", 14, Ui.MUTED, false), ui.margin(14));
+        List<Monitor.Item> found = new ArrayList<>();
+        for (Monitor.Item i : remote) if (in(i, group)) found.add(i);
+        found.sort((a, b) -> time(b).compareTo(time(a))); // terbaru di atas
+        Map<String, List<Monitor.Item>> users = new LinkedHashMap<>();
+        for (Monitor.Item i : found) users.computeIfAbsent(i.repo.substring(0, i.repo.indexOf('/')), k -> new ArrayList<>()).add(i);
+        for (Map.Entry<String, List<Monitor.Item>> u : users.entrySet()) {
+            LinearLayout card = ui.card(Ui.CARD); card.setPadding(0, ui.dp(16), 0, ui.dp(6));
+            TextView name = ui.text(u.getKey(), 17, Ui.ON, true); name.setPadding(ui.dp(16), 0, ui.dp(16), 0);
+            card.addView(name);
+            for (Monitor.Item i : u.getValue()) {
+                View line = new View(this); line.setBackgroundColor(0x1FFFFFFF);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, ui.dp(1)); lp.setMargins(ui.dp(16), ui.dp(6), ui.dp(16), 0);
+                card.addView(line, lp);
+                card.addView(row(i, false, i.repo.substring(i.repo.indexOf('/') + 1)), ui.margin(0));
+            }
+            list.addView(card, ui.margin(10));
+        }
+        if (found.isEmpty()) list.addView(ui.text("Belum ada.", 14, Ui.MUTED, false), ui.margin(14));
     }
 
     boolean in(Monitor.Item i, int g) {
@@ -314,9 +329,13 @@ public class MainActivity extends Activity implements Builder.Log {
         }).start();
     }
 
-    View row(Monitor.Item i, boolean download) {
+    static String time(Monitor.Item i) { return i.done.isEmpty() ? i.pushed : i.done; }
+
+    View row(Monitor.Item i, boolean download) { return row(i, download, i.repo); }
+
+    View row(Monitor.Item i, boolean download, String title) {
         android.graphics.drawable.Drawable d = i.icon == null ? null : new android.graphics.drawable.BitmapDrawable(getResources(), i.icon);
-        View card = item(d, i.repo, i.text + "\n🕒 " + when(i.done.isEmpty() ? i.pushed : i.done) + (i.ver.isEmpty() ? "" : " • " + i.ver), x -> { if (i.busy) detail(i); else open(i); });
+        View card = item(d, title, i.text + "\n🕒 " + when(i.done.isEmpty() ? i.pushed : i.done) + (i.ver.isEmpty() ? "" : " • " + i.ver), x -> { if (i.busy) detail(i); else open(i); });
         if (download && !i.apks.isEmpty()) downButton(card, x -> { if (i.apks.size() == 1) fetch(i.apks.get(0), i); else open(i); });
         return card;
     }
@@ -451,7 +470,7 @@ public class MainActivity extends Activity implements Builder.Log {
             for (int k = 0; k < remote.size(); k++) {
                 Monitor.Item o = remote.get(k);
                 if (n.uploading || !o.repo.equals(n.repo) || !o.token.equals(n.token)) continue;
-                if (!o.text.equals(n.text) || o.busy != n.busy) changed = true;
+                if (!o.text.equals(n.text) || o.busy != n.busy || !o.pushed.equals(n.pushed)) changed = true;
                 remote.set(k, n);
             }
         if (changed && tab == 2) showRemote();
