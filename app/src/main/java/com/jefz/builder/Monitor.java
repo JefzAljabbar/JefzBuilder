@@ -6,7 +6,7 @@ import org.json.*;
 
 // pantau semua repo yang di-push 24 jam terakhir (hanya membaca)
 class Monitor extends Gh {
-    static class Item { String repo, text, url, token, pushed, done = "", ver = ""; boolean busy, live; long runId, began, estimate, took; android.graphics.Bitmap icon; Map<String, String> links = new LinkedHashMap<>(); List<Apk> apks = new ArrayList<>(); }
+    static class Item { String repo, text, url, token, pushed, done = "", ver = ""; boolean busy, live, waiting; String event = ""; long runId, began, estimate, took; android.graphics.Bitmap icon; Map<String, String> links = new LinkedHashMap<>(); List<Apk> apks = new ArrayList<>(); }
     // hasil yang tidak berubah tidak diambil ulang, agar hemat kuota API
     static final Map<String, Item> cache = new java.util.concurrent.ConcurrentHashMap<>();
     Monitor(Context c, String token, Builder.Log log) { super(c, token, log); }
@@ -40,6 +40,17 @@ class Monitor extends Gh {
         return out;
     }
 
+    // cek super ringan: berubah berarti ada push baru
+    String head() throws Exception {
+        JSONArray a = new JSONArray(text(API + "/user/repos?per_page=10&sort=pushed"));
+        StringBuilder b = new StringBuilder();
+        for (int k = 0; k < a.length(); k++) {
+            JSONObject r = a.getJSONObject(k);
+            if (!r.getString("name").equals(REPO)) b.append(r.getString("full_name")).append(r.optString("pushed_at"));
+        }
+        return b.toString();
+    }
+
     Item check(JSONObject r, String pushed) throws Exception {
         String full = r.getString("full_name");
         JSONArray runs = json("GET", API + "/repos/" + full + "/actions/runs?per_page=10", null).getJSONArray("workflow_runs");
@@ -47,7 +58,22 @@ class Monitor extends Gh {
         for (int k = 0; k < runs.length(); k++) // utamakan yang masih berjalan
             if (!runs.getJSONObject(k).getString("status").equals("completed")) { run = runs.getJSONObject(k); break; }
         boolean busy = run != null && !run.getString("status").equals("completed");
-        String key = token.hashCode() + full + pushed + (run == null ? "" : run.getLong("id") + run.optString("conclusion"));
+        // hasil tiap workflow untuk commit terbaru
+        String sha = run == null ? "" : run.optString("head_sha");
+        Set<Long> flows = new HashSet<>();
+        StringBuilder ids = new StringBuilder();
+        JSONObject bad = null; boolean ok = false, cancelled = false; long ended = 0;
+        for (int k = 0; !busy && k < runs.length(); k++) {
+            JSONObject x = runs.getJSONObject(k);
+            if (!x.optString("head_sha").equals(sha) || !flows.add(x.optLong("workflow_id"))) continue;
+            ids.append(x.getLong("id")).append('.').append(x.optInt("run_attempt")).append(' ');
+            ended = Math.max(ended, millis(x.optString("updated_at")));
+            String end = x.optString("conclusion");
+            if (end.equals("failure") || end.equals("timed_out") || end.equals("startup_failure")) bad = x;
+            else if (end.equals("cancelled")) cancelled = true;
+            else if (end.equals("success")) ok = true;
+        }
+        String key = token.hashCode() + full + pushed + ids;
         Item i = busy ? null : cache.get(key);
         if (i != null) return i;
         i = new Item();
@@ -62,23 +88,32 @@ class Monitor extends Gh {
             i.icon = saved(full);
             return i;
         }
-        boolean failed = run != null && "failure".equals(run.optString("conclusion"));
-        if (failed) i.url = run.getString("html_url");
+        // push yang lebih baru dari run terakhir: run-nya belum muncul / memang tidak ada
+        boolean newPush = run == null || millis(pushed) - ended > 5000;
+        boolean waiting = newPush && System.currentTimeMillis() - millis(pushed) < 45000;
+        boolean failed = !newPush && bad != null;
+        boolean stopped = !newPush && bad == null && cancelled && !ok;
+        if (failed) i.url = bad.getString("html_url");
         String home = r.isNull("homepage") ? "" : r.optString("homepage").trim();
         if (!home.isEmpty()) i.links.put(home.startsWith("http") ? home : "https://" + home, "Website");
         if (r.optBoolean("has_pages")) i.links.put(pages(r), "GitHub Pages");
         String deploy = deployments(full, i.links);
         boolean recent = System.currentTimeMillis() - millis(pushed) < 3600000;
         if (recent && (deploy.equals("busy") || pending(full, r.optString("default_branch", "main")))) i.busy = true;
+        if (waiting && !i.busy) i.busy = i.waiting = true;
+        int before = skipped;
         releases(full, i.apks);
         artifacts(full, i.apks);
         files(full, r.optString("default_branch", "main"), i.apks);
         i.apks.sort((x, y) -> y.date.compareTo(x.date));
-        if (i.busy) i.text = "🟡 Sedang deploy";
+        if (i.waiting) i.text = "🟡 Upload diterima, menunggu proses";
+        else if (i.busy) i.text = "🟡 Sedang deploy";
         else if (failed || deploy.equals("failed")) i.text = "🔴 Gagal, ketuk untuk lihat";
+        else if (stopped) i.text = "⚪ Dibatalkan";
         else if (!i.apks.isEmpty()) i.text = "🟢 " + i.apks.size() + " APK siap";
         else if (!i.links.isEmpty()) i.text = "🌐 Web aktif";
         else i.text = "✅ Upload berhasil";
+        i.event = (newPush ? "p" + pushed + " " : ids.toString()) + (failed || deploy.equals("failed") ? "gagal" : stopped ? "batal" : "ok");
         for (Map.Entry<String, String> l : i.links.entrySet()) i.text += "\n" + l.getValue() + ": " + l.getKey();
         i.ver = version(full, run, i.apks);
         i.done = run == null ? pushed : run.optString("updated_at");
@@ -89,7 +124,7 @@ class Monitor extends Gh {
         if (i.icon == null && !i.apks.isEmpty()) i.icon = launcher(full, r.optString("default_branch", "main"));
         // jangan disimpan bila baru di-push: deploy bisa muncul belakangan
         boolean fresh = pushed.compareTo(java.time.Instant.now().minusSeconds(600).toString()) > 0;
-        if (!i.busy && !fresh) cache.put(key, i);
+        if (!i.busy && !fresh && skipped == before) cache.put(key, i);
         return i;
     }
 

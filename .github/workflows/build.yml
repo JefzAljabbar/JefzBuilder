@@ -27,4 +27,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp app/build/outputs/apk/release/app-release.apk JefzBuilder.apk
-          gh release create "v1.7-${{ github.run_number }}" JefzBuilder.apk --title "JefzBuilder 1.7 (${{ github.run_number }})" --notes "APK release" --target "$(git rev-parse HEAD)"
+          gh release create "v1.8-${{ github.run_number }}" JefzBuilder.apk --title "JefzBuilder 1.8 (${{ github.run_number }})" --notes "APK release" --target "$(git rev-parse HEAD)"

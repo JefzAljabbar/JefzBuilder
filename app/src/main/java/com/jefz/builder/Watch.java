@@ -13,23 +13,52 @@ public class Watch extends JobService {
     static volatile int busy;
     static volatile long last;
 
-    // dipanggil tiap 5 detik: proses aktif dicek langsung, pengecekan penuh tiap 30 detik
+    static volatile boolean dirty; // ada upload baru, cek sekarang
+    static volatile long expect;   // tetap memantau sampai waktu ini setelah upload
+    static final Map<String, String> heads = new HashMap<>();
+
+    static String[] tokens(Context c) {
+        String saved = c.getSharedPreferences("MainActivity", MODE_PRIVATE).getString("token", "").trim();
+        return saved.isEmpty() ? new String[0] : saved.split("\\s+"); // tiap token = satu akun
+    }
+
+    // dipanggil tiap 5 detik: push baru & proses aktif dicek langsung, pengecekan penuh tiap 30 detik
     static synchronized void step(Context c) {
-        boolean full = System.currentTimeMillis() - last >= 30000;
+        boolean pending = false;
+        if (items != null) for (Monitor.Item i : items) pending |= i.waiting;
+        boolean full = dirty || System.currentTimeMillis() - last >= (pending ? 5000 : 30000);
+        if (!full)
+            for (String t : tokens(c))
+                try {
+                    String now = new Monitor(c, t, s -> {}).head(), old = heads.put(t, now);
+                    full |= old != null && !old.equals(now);
+                } catch (Exception ignored) { }
         if (!full && items != null)
             for (Monitor.Item i : items) {
                 if (!i.live) continue;
                 try { full |= new Monitor(c, i.token, s -> {}).finished(i); } catch (Exception ignored) { }
             }
-        if (full) poll(c);
+        if (full) { dirty = false; poll(c); }
     }
 
     static synchronized void poll(Context c) {
-        String saved = c.getSharedPreferences("MainActivity", MODE_PRIVATE).getString("token", "").trim();
-        if (saved.isEmpty()) return;
-        List<Monitor.Item> all = new ArrayList<>(); String failed = null;
-        for (String t : saved.split("\\s+")) // tiap token = satu akun
-            try { all.addAll(new Monitor(c, t, s -> {}).latest()); } catch (Exception e) { failed = e.getMessage(); }
+        String[] tokens = tokens(c);
+        if (tokens.length == 0) return;
+        List<Monitor.Item> all = new ArrayList<>(), before = items; String failed = null;
+        Set<Monitor.Item> stale = new HashSet<>(); // gagal dicek: pakai kondisi lama, jangan dinotif
+        for (String t : tokens)
+            try {
+                for (Monitor.Item i : new Monitor(c, t, s -> {}).latest()) {
+                    if (i.text.startsWith("⚠")) {
+                        if (before != null) for (Monitor.Item o : before) if (o.token.equals(t) && o.repo.equals(i.repo)) i = o;
+                        stale.add(i);
+                    }
+                    all.add(i);
+                }
+            } catch (Exception e) {
+                failed = e.getMessage();
+                if (before != null) for (Monitor.Item o : before) if (o.token.equals(t)) { all.add(o); stale.add(o); }
+            }
         all.sort((a, b) -> a.busy != b.busy ? (a.busy ? -1 : 1) : b.pushed.compareTo(a.pushed));
         error = failed;
         if (all.isEmpty() && failed != null) return;
@@ -38,19 +67,20 @@ public class Watch extends JobService {
         Snapshot.save(c, "items", all);
         channels(c);
         NotificationManager nm = c.getSystemService(NotificationManager.class);
-        SharedPreferences seen = c.getSharedPreferences("seen", MODE_PRIVATE);
-        boolean first = seen.getAll().isEmpty();
-        SharedPreferences.Editor edit = seen.edit();
-        String young = java.time.Instant.now().minusSeconds(45).toString();
+        SharedPreferences seen = c.getSharedPreferences("notif", MODE_PRIVATE);
+        boolean first = !seen.contains("_init");
+        SharedPreferences.Editor edit = seen.edit().putBoolean("_init", true);
         StringBuilder running = new StringBuilder(); int n = 0;
         for (Monitor.Item x : all) {
             String state = x.text.split("\n")[0];
-            if (x.busy) { n++; running.append(x.repo).append(": ").append(state).append('\n'); }
-            else if (x.pushed.compareTo(young) > 0 || x.text.startsWith("⚠")) continue; // workflow mungkin belum muncul
-            String sig = x.busy ? "busy" : x.pushed + x.runId + state;
-            String old = seen.getString(x.repo, null);
-            edit.putString(x.repo, sig);
-            if (x.busy || first || sig.equals(old)) continue;
+            if (x.busy) { n++; running.append(x.repo).append(": ").append(state).append('\n'); continue; }
+            if (stale.contains(x) || x.event.isEmpty()) continue;
+            String old = seen.getString(x.repo, ""), mark = "|" + x.event + "|";
+            if (old.contains(mark)) continue; // sudah pernah dicatat
+            String history = mark + old;
+            edit.putString(x.repo, history.substring(0, Math.min(600, history.length())));
+            long age = System.currentTimeMillis() - Monitor.millis(x.done);
+            if (first || age > (old.isEmpty() ? 3600000L : 86400000L)) continue;
             nm.notify(x.repo.hashCode(), new Notification.Builder(c, "selesai").setSmallIcon(android.R.drawable.ic_menu_manage)
                     .setContentTitle(x.repo).setContentText(state).setContentIntent(open(c, x.repo)).setAutoCancel(true).build());
         }

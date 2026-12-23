@@ -22,7 +22,11 @@ class Web {
             + "var P=HTMLAnchorElement.prototype,k=P.click,d=P.dispatchEvent;"
             + "P.click=function(){if(!save(this))k.call(this)};"
             + "P.dispatchEvent=function(e){if(e.type==='click'&&save(this))return true;return d.call(this,e)};"
-            + "document.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('a');if(a&&save(a))e.preventDefault()},true)})()";
+            + "document.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('a');if(a&&save(a))e.preventDefault()},true);"
+            // lapor ke aplikasi begitu ada upload sukses ke GitHub
+            + "var F=window.fetch,W=function(m,u){return /^(POST|PUT|PATCH|DELETE)$/i.test(m||'GET')&&/api\\.github\\.com\\/(repos|user\\/repos)/.test(u)};"
+            + "window.fetch=function(i,o){var m=(o&&o.method)||(i&&i.method),u=String((i&&i.url)||i);return F.apply(window,arguments).then(function(r){if(r.ok&&W(m,u))JefzApp.uploaded();return r})};"
+            + "var X=XMLHttpRequest.prototype,O=X.open;X.open=function(m,u){if(W(m,String(u)))this.addEventListener('load',function(){if(this.status<300)JefzApp.uploaded()});return O.apply(this,arguments)}})()";
 
     final MainActivity a; ValueCallback<Uri[]> chooser;
     final SparseArray<File> files = new SparseArray<>(); int next;
@@ -74,6 +78,8 @@ class Web {
         }
         chooser.onReceiveValue(out); chooser = null;
     }
+
+    @JavascriptInterface public void uploaded() { a.runOnUiThread(a::uploaded); }
 
     @JavascriptInterface public synchronized int begin(String name) {
         File dir = new File(a.getCacheDir(), "web/" + (++next));

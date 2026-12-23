@@ -375,6 +375,19 @@ public class MainActivity extends Activity implements Builder.Log {
         }, 0, 5, java.util.concurrent.TimeUnit.SECONDS);
     }
 
+    final Runnable afterUpload = () -> { Watch.dirty = true; if (resumed) watch(); };
+
+    // dipanggil tab Upload setiap ada tulisan sukses ke GitHub
+    void uploaded() {
+        long now = System.currentTimeMillis();
+        boolean start = Watch.expect < now + 50000;
+        Watch.expect = now + 60000; Watch.dirty = true;
+        h.removeCallbacks(afterUpload); h.postDelayed(afterUpload, 1000);
+        if (start)
+            try { startForegroundService(new Intent(this, BuildService.class)); }
+            catch (Exception e) { Watch.schedule(this, Watch.SOON); }
+    }
+
     void manual() {
         if (token().isEmpty()) { askToken(); return; }
         step.setText("Memeriksa...");
