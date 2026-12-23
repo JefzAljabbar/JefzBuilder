@@ -6,7 +6,7 @@ import org.json.*;
 
 // pantau semua repo yang di-push 24 jam terakhir (hanya membaca)
 class Monitor extends Gh {
-    static class Item { String repo, text, url, token, pushed, done = "", ver = ""; boolean busy; long runId; android.graphics.Bitmap icon; Map<String, String> links = new LinkedHashMap<>(); List<Apk> apks = new ArrayList<>(); }
+    static class Item { String repo, text, url, token, pushed, done = "", ver = ""; boolean busy; long runId, began, estimate, took; android.graphics.Bitmap icon; Map<String, String> links = new LinkedHashMap<>(); List<Apk> apks = new ArrayList<>(); }
     // hasil yang tidak berubah tidak diambil ulang, agar hemat kuota API
     static final Map<String, Item> cache = new java.util.concurrent.ConcurrentHashMap<>();
     Monitor(Context c, String token, Builder.Log log) { super(c, token, log); }
@@ -50,6 +50,8 @@ class Monitor extends Gh {
             base = API + "/repos/" + full;
             i.url = run.getString("html_url");
             i.ver = "Build #" + run.optInt("run_number"); i.done = run.optString("updated_at");
+            i.began = millis(run.optString("run_started_at"));
+            i.estimate = average(full, run.optLong("workflow_id"));
             i.text = "🟡 Proses: " + current(run.getLong("id"));
             i.icon = saved(full);
             return i;
@@ -74,12 +76,38 @@ class Monitor extends Gh {
         i.ver = version(full, run, i.apks);
         i.done = run == null ? pushed : run.optString("updated_at");
         if (pushed.compareTo(i.done) > 0) i.done = pushed;
+        if (run != null && !i.busy) i.took = millis(run.optString("updated_at")) - millis(run.optString("run_started_at"));
+        if (i.busy) i.began = millis(pushed); // deploy di luar Actions
         i.icon = saved(full);
         if (i.icon == null && !i.apks.isEmpty()) i.icon = launcher(full, r.optString("default_branch", "main"));
         // jangan disimpan bila baru di-push: deploy bisa muncul belakangan
         boolean fresh = pushed.compareTo(java.time.Instant.now().minusSeconds(600).toString()) > 0;
         if (!i.busy && !fresh) cache.put(key, i);
         return i;
+    }
+
+    static long millis(String iso) {
+        try { return java.time.Instant.parse(iso).toEpochMilli(); } catch (Exception e) { return 0; }
+    }
+
+    static final Map<String, Long> averages = new java.util.concurrent.ConcurrentHashMap<>();
+
+    // rata-rata durasi 5 build sukses terakhir dari workflow yang sama
+    long average(String full, long workflow) {
+        Long known = averages.get(full + workflow);
+        if (known != null) return known;
+        try {
+            JSONArray runs = json("GET", API + "/repos/" + full + "/actions/workflows/" + workflow + "/runs?status=success&per_page=5", null).getJSONArray("workflow_runs");
+            long sum = 0; int n = 0;
+            for (int k = 0; k < runs.length(); k++) {
+                JSONObject x = runs.getJSONObject(k);
+                long d = millis(x.optString("updated_at")) - millis(x.optString("run_started_at"));
+                if (d > 0) { sum += d; n++; }
+            }
+            long avg = n == 0 ? 0 : sum / n;
+            averages.put(full + workflow, avg);
+            return avg;
+        } catch (Exception e) { return 0; }
     }
 
     // tag release, nomor build, atau kode commit

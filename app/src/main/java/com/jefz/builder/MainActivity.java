@@ -25,7 +25,7 @@ public class MainActivity extends Activity implements Builder.Log {
     boolean running, resumed; long start, installStart;
     final Handler h = new Handler(Looper.getMainLooper());
     final Runnable tick = new Runnable() {
-        @Override public void run() { if (!running) return; timer.setText(time()); h.postDelayed(this, 500); }
+        @Override public void run() { clock(); h.postDelayed(this, 1000); }
     };
     final Runnable colors = new Runnable() {
         @Override public void run() {
@@ -59,14 +59,14 @@ public class MainActivity extends Activity implements Builder.Log {
     }
 
     @Override protected void onResume() {
-        super.onResume(); resumed = true; h.post(colors); render(); watch();
+        super.onResume(); resumed = true; h.post(colors); render(); watch(); h.removeCallbacks(tick); h.post(tick);
         checkInstalled();
         if (tab == 1) { if (openPkg == null) showApps(); else showVersions(openPkg); }
         File f = pending; pending = null;
         if (f != null && getPackageManager().canRequestPackageInstalls() && conflict(f) == null) commit(f);
     }
 
-    @Override protected void onPause() { resumed = false; h.removeCallbacks(colors); if (loop != null) loop.shutdown();
+    @Override protected void onPause() { resumed = false; h.removeCallbacks(colors); h.removeCallbacks(tick); if (loop != null) loop.shutdown();
         if (Watch.busy > 0) startForegroundService(new Intent(this, BuildService.class));
         else if (!token().isEmpty()) Watch.schedule(this, Watch.SOON);
         super.onPause(); }
@@ -412,7 +412,7 @@ public class MainActivity extends Activity implements Builder.Log {
         }
         if (feed.getChildCount() == 0) feed.addView(ui.text("Tidak ada proses. Daftar lengkap ada di tab GitHub.", 13, Ui.MUTED, false), ui.margin(12));
         wave.running(busy, busy ? 0 : 1);
-        status.setText(busy ? "Sedang membangun" : "Memantau GitHub");
+        clock();
         step.setText((err == null ? "" : "Ada akun gagal dicek. ") + "Diperbarui " + new java.text.SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date()));
     }
 
@@ -481,7 +481,31 @@ public class MainActivity extends Activity implements Builder.Log {
     }
 
     // ---------- status & notifikasi ----------
-    String time() { long s = (SystemClock.elapsedRealtime() - start) / 1000; return String.format(Locale.US, "%02d:%02d", s / 60, s % 60); }
+    static String span(long ms) { long s = Math.max(0, ms) / 1000; return String.format(Locale.US, "%02d:%02d", s / 60, s % 60); }
+
+    // kartu atas: hitung mundur estimasi proses yang paling lama selesai
+    void clock() {
+        List<Monitor.Item> list = Watch.items;
+        if (list == null) return;
+        long now = System.currentTimeMillis(), longest = Long.MIN_VALUE;
+        Monitor.Item run = null, last = null;
+        for (Monitor.Item i : list) {
+            if (i.busy) {
+                long left = i.estimate > 0 ? i.began + i.estimate - now : Long.MIN_VALUE + 1;
+                if (left > longest) { longest = left; run = i; }
+            } else if (i.took > 0 && (last == null || i.done.compareTo(last.done) > 0)) last = i;
+        }
+        if (run == null) {
+            timer.setText(last == null ? "00:00" : span(last.took));
+            status.setText(last == null ? "Tidak ada proses" : "Durasi terakhir • " + last.repo);
+            return;
+        }
+        long passed = now - run.began;
+        boolean known = run.estimate > 0, late = known && passed > run.estimate;
+        timer.setText(!known ? span(passed) : late ? "+" + span(passed - run.estimate) : span(run.estimate - passed));
+        status.setText((!known ? "Berjalan (belum ada estimasi)" : late ? "Lebih lama dari biasanya" : "Perkiraan sisa waktu") + " • " + run.repo);
+        wave.running(!known || late, known ? Math.min(.95f, (float) passed / run.estimate) : 0);
+    }
 
     @Override public void add(String s) {
         runOnUiThread(() -> {
