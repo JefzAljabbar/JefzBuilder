@@ -367,15 +367,15 @@ public class MainActivity extends Activity implements Builder.Log {
         if (loop != null) loop.shutdown();
         loop = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
         loop.scheduleWithFixedDelay(() -> {
-            try { Watch.poll(this); } catch (Exception ignored) { }
+            try { Watch.step(this); } catch (Exception ignored) { }
             runOnUiThread(this::render);
-        }, 0, 30, java.util.concurrent.TimeUnit.SECONDS);
+        }, 0, 5, java.util.concurrent.TimeUnit.SECONDS);
     }
 
     void manual() {
         if (token().isEmpty()) { askToken(); return; }
         step.setText("Memeriksa...");
-        Monitor.cache.clear(); watch();
+        Monitor.cache.clear(); Watch.last = 0; watch();
     }
 
     static String when(String iso) {
@@ -412,6 +412,7 @@ public class MainActivity extends Activity implements Builder.Log {
     void render() {
         List<Monitor.Item> res = Watch.items; String err = Watch.error;
         if (res == null) { if (err != null) step.setText("Gagal cek: " + err); return; }
+        sync(res);
         feed.removeAllViews(); boolean busy = false;
         String recent = java.time.Instant.now().minusSeconds(3600).toString();
         for (Monitor.Item i : res) {
@@ -422,6 +423,20 @@ public class MainActivity extends Activity implements Builder.Log {
         wave.running(busy, busy ? 0 : 1);
         clock();
         step.setText((err == null ? "" : "Ada akun gagal dicek. ") + "Diperbarui " + new java.text.SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date()));
+    }
+
+    // tab GitHub ikut diperbarui dari hasil pemantauan
+    void sync(List<Monitor.Item> res) {
+        if (remote == null || scanning) return;
+        boolean changed = false;
+        for (Monitor.Item n : res)
+            for (int k = 0; k < remote.size(); k++) {
+                Monitor.Item o = remote.get(k);
+                if (!o.repo.equals(n.repo) || !o.token.equals(n.token)) continue;
+                if (!o.text.equals(n.text) || o.busy != n.busy) changed = true;
+                remote.set(k, n);
+            }
+        if (changed && tab == 2) showRemote();
     }
 
     void downButton(View card, View.OnClickListener l) { iconButton(card, R.drawable.t_down, Ui.PRIMARY, l); }

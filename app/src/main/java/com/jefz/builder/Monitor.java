@@ -6,7 +6,7 @@ import org.json.*;
 
 // pantau semua repo yang di-push 24 jam terakhir (hanya membaca)
 class Monitor extends Gh {
-    static class Item { String repo, text, url, token, pushed, done = "", ver = ""; boolean busy; long runId, began, estimate, took; android.graphics.Bitmap icon; Map<String, String> links = new LinkedHashMap<>(); List<Apk> apks = new ArrayList<>(); }
+    static class Item { String repo, text, url, token, pushed, done = "", ver = ""; boolean busy, live; long runId, began, estimate, took; android.graphics.Bitmap icon; Map<String, String> links = new LinkedHashMap<>(); List<Apk> apks = new ArrayList<>(); }
     // hasil yang tidak berubah tidak diambil ulang, agar hemat kuota API
     static final Map<String, Item> cache = new java.util.concurrent.ConcurrentHashMap<>();
     Monitor(Context c, String token, Builder.Log log) { super(c, token, log); }
@@ -56,7 +56,7 @@ class Monitor extends Gh {
             base = API + "/repos/" + full;
             i.url = run.getString("html_url");
             i.ver = "Build #" + run.optInt("run_number"); i.done = run.optString("updated_at");
-            i.began = millis(run.optString("run_started_at"));
+            i.live = true; i.began = millis(run.optString("run_started_at"));
             i.estimate = average(full, run.optLong("workflow_id"));
             i.text = "🟡 Proses: " + current(run.getLong("id"));
             i.icon = saved(full);
@@ -68,7 +68,8 @@ class Monitor extends Gh {
         if (!home.isEmpty()) i.links.put(home.startsWith("http") ? home : "https://" + home, "Website");
         if (r.optBoolean("has_pages")) i.links.put(pages(r), "GitHub Pages");
         String deploy = deployments(full, i.links);
-        if (deploy.equals("busy") || pending(full, r.optString("default_branch", "main"))) i.busy = true;
+        boolean recent = System.currentTimeMillis() - millis(pushed) < 3600000;
+        if (recent && (deploy.equals("busy") || pending(full, r.optString("default_branch", "main")))) i.busy = true;
         releases(full, i.apks);
         artifacts(full, i.apks);
         files(full, r.optString("default_branch", "main"), i.apks);
@@ -98,6 +99,16 @@ class Monitor extends Gh {
             JSONObject x = json("GET", API + "/repos/" + full + "/commits/" + android.net.Uri.encode(branch) + "/status", null);
             return x.optInt("total_count") > 0 && "pending".equals(x.optString("state"));
         } catch (Exception e) { return false; }
+    }
+
+    // cek ringan satu run yang sedang berjalan; true bila sudah selesai
+    boolean finished(Item i) throws Exception {
+        JSONObject run = json("GET", API + "/repos/" + i.repo + "/actions/runs/" + i.runId, null);
+        if (run.getString("status").equals("completed")) return true;
+        base = API + "/repos/" + i.repo;
+        String step = current(i.runId);
+        if (!step.isEmpty()) i.text = "🟡 Proses: " + step;
+        return false;
     }
 
     static long millis(String iso) {

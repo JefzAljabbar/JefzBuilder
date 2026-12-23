@@ -11,6 +11,18 @@ public class Watch extends JobService {
     static volatile List<Monitor.Item> items;
     static volatile String error;
     static volatile int busy;
+    static volatile long last;
+
+    // dipanggil tiap 5 detik: proses aktif dicek langsung, pengecekan penuh tiap 30 detik
+    static synchronized void step(Context c) {
+        boolean full = System.currentTimeMillis() - last >= 30000;
+        if (!full && items != null)
+            for (Monitor.Item i : items) {
+                if (!i.live) continue;
+                try { full |= new Monitor(c, i.token, s -> {}).finished(i); } catch (Exception ignored) { }
+            }
+        if (full) poll(c);
+    }
 
     static synchronized void poll(Context c) {
         String saved = c.getSharedPreferences("MainActivity", MODE_PRIVATE).getString("token", "").trim();
@@ -22,6 +34,7 @@ public class Watch extends JobService {
         error = failed;
         if (all.isEmpty() && failed != null) return;
         items = all;
+        last = System.currentTimeMillis();
         channels(c);
         NotificationManager nm = c.getSystemService(NotificationManager.class);
         SharedPreferences seen = c.getSharedPreferences("seen", MODE_PRIVATE);

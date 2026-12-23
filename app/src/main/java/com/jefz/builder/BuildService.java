@@ -15,9 +15,9 @@ public class BuildService extends Service {
         if (ex == null) {
             ex = Executors.newSingleThreadScheduledExecutor();
             ex.scheduleWithFixedDelay(() -> {
-                try { Watch.poll(this); } catch (Exception ignored) { }
+                try { Watch.step(this); } catch (Exception ignored) { }
                 if (Watch.busy == 0) { stopForeground(true); stopSelf(); }
-            }, 0, 20, TimeUnit.SECONDS);
+            }, 0, 5, TimeUnit.SECONDS);
         }
         return START_NOT_STICKY;
     }
