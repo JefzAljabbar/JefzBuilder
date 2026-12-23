@@ -59,14 +59,17 @@ public class MainActivity extends Activity implements Builder.Log {
     }
 
     @Override protected void onResume() {
-        super.onResume(); resumed = true; h.post(colors); BuildService.listener = () -> runOnUiThread(this::render); render(); watch();
+        super.onResume(); resumed = true; h.post(colors); render(); watch();
         checkInstalled();
         if (tab == 1) { if (openPkg == null) showApps(); else showVersions(openPkg); }
         File f = pending; pending = null;
         if (f != null && getPackageManager().canRequestPackageInstalls() && conflict(f) == null) commit(f);
     }
 
-    @Override protected void onPause() { resumed = false; h.removeCallbacks(colors); BuildService.listener = null; super.onPause(); }
+    @Override protected void onPause() { resumed = false; h.removeCallbacks(colors); if (loop != null) loop.shutdown();
+        if (Watch.busy > 0) startForegroundService(new Intent(this, BuildService.class));
+        else if (!token().isEmpty()) Watch.schedule(this, Watch.SOON);
+        super.onPause(); }
 
     @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); fromNotification(i); }
 
@@ -76,7 +79,7 @@ public class MainActivity extends Activity implements Builder.Log {
         if (repo == null) return;
         i.removeExtra("repo");
         select(0);
-        if (BuildService.items != null) for (Monitor.Item x : BuildService.items) if (x.repo.equals(repo)) { open(x); break; }
+        if (Watch.items != null) for (Monitor.Item x : Watch.items) if (x.repo.equals(repo)) { open(x); break; }
     }
 
     // ---------- tampilan ----------
@@ -96,7 +99,7 @@ public class MainActivity extends Activity implements Builder.Log {
         timer = ui.text("00:00", 44, Ui.ON, true); card.addView(timer);
         step = ui.text("Upload lewat tab Upload, hasilnya muncul di sini", 12, Ui.ON, false); step.setSingleLine(true); card.addView(step);
         wave = new Ui.Wave(this); card.addView(wave, new LinearLayout.LayoutParams(-1, ui.dp(26)));
-        mode = ui.text("Cek otomatis tiap 30 detik", 12, Ui.ON, true); card.addView(mode);
+        mode = ui.text("Otomatis tiap 30 detik saat dibuka", 12, Ui.ON, true); card.addView(mode);
         v.addView(card, ui.margin(16));
 
         LinearLayout actions = new LinearLayout(this);
@@ -106,6 +109,7 @@ public class MainActivity extends Activity implements Builder.Log {
         action(actions, "Aplikasi", R.drawable.t_folder, Ui.CARD, Ui.ON, x -> select(1));
         action(actions, "Token", R.drawable.t_key, Ui.SOFT, Ui.ON, x -> askToken());
         v.addView(actions, ui.margin(16));
+        v.addView(ui.pill("Cek sekarang", Ui.PRIMARY, Ui.WHITE, x -> manual()), ui.margin(12));
 
         v.addView(ui.text("Pantauan GitHub", 17, Ui.ON, true), ui.margin(16));
         logBox = new ScrollView(this); ui.shape(logBox, Ui.CARD, 24);
@@ -268,7 +272,7 @@ public class MainActivity extends Activity implements Builder.Log {
         list.addView(ui.pill(scanning ? "Memuat..." : "Muat ulang", Ui.BOX, Ui.ON, x -> scan()), ui.margin(8));
         if (remote == null) { if (!scanning) scan(); return; }
         int shown = 0;
-        for (Monitor.Item i : remote) if (in(i, group)) { list.addView(row(i, group == 0), ui.margin(10)); shown++; }
+        for (Monitor.Item i : remote) if (in(i, group)) { list.addView(row(i, false), ui.margin(10)); shown++; }
         if (shown == 0) list.addView(ui.text("Belum ada.", 14, Ui.MUTED, false), ui.margin(14));
     }
 
@@ -301,7 +305,7 @@ public class MainActivity extends Activity implements Builder.Log {
 
     View row(Monitor.Item i, boolean download) {
         android.graphics.drawable.Drawable d = i.icon == null ? null : new android.graphics.drawable.BitmapDrawable(getResources(), i.icon);
-        View card = item(d, i.repo, i.text, x -> { if (i.busy) detail(i); else open(i); });
+        View card = item(d, i.repo, i.text + "\n🕒 " + when(i.done.isEmpty() ? i.pushed : i.done) + (i.ver.isEmpty() ? "" : " • " + i.ver), x -> { if (i.busy) detail(i); else open(i); });
         if (download && !i.apks.isEmpty()) downButton(card, x -> { if (i.apks.size() == 1) fetch(i.apks.get(0), i); else open(i); });
         return card;
     }
@@ -348,13 +352,57 @@ public class MainActivity extends Activity implements Builder.Log {
     }
 
     // ---------- pemantau ----------
+    java.util.concurrent.ScheduledExecutorService loop;
+
     void watch() {
         if (token().isEmpty()) { step.setText("Isi token GitHub dulu"); return; }
-        startForegroundService(new Intent(this, BuildService.class));
+        if (loop != null) loop.shutdown();
+        loop = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+        loop.scheduleWithFixedDelay(() -> {
+            try { Watch.poll(this); } catch (Exception ignored) { }
+            runOnUiThread(this::render);
+        }, 0, 30, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
+    void manual() {
+        if (token().isEmpty()) { askToken(); return; }
+        step.setText("Memeriksa...");
+        Monitor.cache.clear(); watch();
+    }
+
+    static String when(String iso) {
+        try { return new java.text.SimpleDateFormat("dd MMM yyyy, HH:mm", new Locale("id")).format(Date.from(java.time.Instant.parse(iso))); }
+        catch (Exception e) { return "-"; }
+    }
+
+    // ---------- swipe antar halaman ----------
+    float downX, downY; long downAt; boolean swiped;
+
+    @Override public boolean dispatchTouchEvent(MotionEvent e) {
+        int act = e.getActionMasked();
+        if (act == MotionEvent.ACTION_DOWN) { downX = e.getX(); downY = e.getY(); downAt = e.getEventTime(); swiped = false; }
+        if (swiped) return true;
+        float dx = e.getX() - downX, dy = e.getY() - downY;
+        if (act == MotionEvent.ACTION_MOVE && e.getPointerCount() == 1 && e.getEventTime() - downAt < 400
+                && Math.abs(dx) > ui.dp(90) && Math.abs(dx) > 2 * Math.abs(dy)) {
+            swiped = true;
+            MotionEvent cancel = MotionEvent.obtain(e); cancel.setAction(MotionEvent.ACTION_CANCEL);
+            super.dispatchTouchEvent(cancel); cancel.recycle();
+            swipe(dx < 0 ? 1 : -1);
+            return true;
+        }
+        return super.dispatchTouchEvent(e);
+    }
+
+    void swipe(int d) {
+        // di tab GitHub, geser grup dulu
+        if (tab == 2 && group + d >= 0 && group + d < GROUPS.length) { group += d; showRemote(); return; }
+        int n = tab + d;
+        if (n >= 0 && n < TABS.length) select(n);
     }
 
     void render() {
-        List<Monitor.Item> res = BuildService.items; String err = BuildService.error;
+        List<Monitor.Item> res = Watch.items; String err = Watch.error;
         if (res == null) { if (err != null) step.setText("Gagal cek: " + err); return; }
         feed.removeAllViews(); boolean busy = false;
         String recent = java.time.Instant.now().minusSeconds(3600).toString();
@@ -416,9 +464,20 @@ public class MainActivity extends Activity implements Builder.Log {
     void open(Monitor.Item i) {
         List<Object> b = new ArrayList<>();
         for (String u : i.links.keySet()) { b.add("Buka " + u); b.add((Runnable) () -> web.open(Uri.parse(u))); }
-        for (Gh.Apk a : i.apks) { b.add("⤓  " + a.name); b.add((Runnable) () -> fetch(a, i)); }
         if (i.url != null) { b.add("Lihat di GitHub"); b.add((Runnable) () -> web.open(Uri.parse(i.url))); }
-        pop(i.repo, null, b.toArray());
+        LinearLayout files = ui.column();
+        Dialog d = pop(i.repo, i.apks.isEmpty() ? null : files, b.toArray());
+        for (Gh.Apk a : i.apks) {
+            LinearLayout r = new LinearLayout(this); r.setGravity(Gravity.CENTER_VERTICAL);
+            r.setPadding(ui.dp(16), ui.dp(12), ui.dp(12), ui.dp(12)); ui.shape(r, Ui.BOX, 24);
+            LinearLayout t = ui.column();
+            t.addView(ui.text(a.name, 14, Ui.ON, true));
+            t.addView(ui.text(a.info + " • " + a.size / 1024 + " KB" + (a.date.isEmpty() ? "" : "\n" + when(a.date)), 12, Ui.MUTED, false));
+            r.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+            downButton(r, x -> { d.dismiss(); fetch(a, i); });
+            r.setOnClickListener(x -> { d.dismiss(); fetch(a, i); });
+            files.addView(r, ui.margin(8));
+        }
     }
 
     // ---------- status & notifikasi ----------
@@ -436,11 +495,7 @@ public class MainActivity extends Activity implements Builder.Log {
 
     void progress(String s) { step.setText(s); }
 
-    void channels() {
-        NotificationManager nm = getSystemService(NotificationManager.class);
-        nm.createNotificationChannel(new NotificationChannel(BuildService.PROGRESS, "Proses build", NotificationManager.IMPORTANCE_LOW));
-        nm.createNotificationChannel(new NotificationChannel("hasil", "Hasil build", NotificationManager.IMPORTANCE_HIGH));
-    }
+    void channels() { Watch.channels(this); Watch.schedule(this, Watch.PERIODIC); }
 
     void alert(String title, String msg) { pop(title, ui.text(String.valueOf(msg), 13, Ui.MUTED, false), "OK", null); }
 

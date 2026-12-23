@@ -6,7 +6,7 @@ import org.json.*;
 
 // pantau semua repo yang di-push 24 jam terakhir (hanya membaca)
 class Monitor extends Gh {
-    static class Item { String repo, text, url, token, pushed, done = ""; boolean busy; long runId; android.graphics.Bitmap icon; Map<String, String> links = new LinkedHashMap<>(); List<Apk> apks = new ArrayList<>(); }
+    static class Item { String repo, text, url, token, pushed, done = "", ver = ""; boolean busy; long runId; android.graphics.Bitmap icon; Map<String, String> links = new LinkedHashMap<>(); List<Apk> apks = new ArrayList<>(); }
     // hasil yang tidak berubah tidak diambil ulang, agar hemat kuota API
     static final Map<String, Item> cache = new java.util.concurrent.ConcurrentHashMap<>();
     Monitor(Context c, String token, Builder.Log log) { super(c, token, log); }
@@ -49,6 +49,7 @@ class Monitor extends Gh {
         if (busy) {
             base = API + "/repos/" + full;
             i.url = run.getString("html_url");
+            i.ver = "Build #" + run.optInt("run_number"); i.done = run.optString("updated_at");
             i.text = "🟡 Proses: " + current(run.getLong("id"));
             i.icon = saved(full);
             return i;
@@ -70,6 +71,7 @@ class Monitor extends Gh {
         else if (!i.links.isEmpty()) i.text = "🌐 Web aktif";
         else i.text = "✅ Upload berhasil";
         for (Map.Entry<String, String> l : i.links.entrySet()) i.text += "\n" + l.getValue() + ": " + l.getKey();
+        i.ver = version(full, run, i.apks);
         i.done = run == null ? pushed : run.optString("updated_at");
         if (pushed.compareTo(i.done) > 0) i.done = pushed;
         i.icon = saved(full);
@@ -78,6 +80,14 @@ class Monitor extends Gh {
         boolean fresh = pushed.compareTo(java.time.Instant.now().minusSeconds(600).toString()) > 0;
         if (!i.busy && !fresh) cache.put(key, i);
         return i;
+    }
+
+    // tag release, nomor build, atau kode commit
+    String version(String full, JSONObject run, List<Apk> apks) {
+        for (Apk a : apks) if (a.info.startsWith("Release ")) return a.info.substring(8);
+        if (run != null) return "Build #" + run.optInt("run_number");
+        try { return "Commit " + new JSONArray(text(API + "/repos/" + full + "/commits?per_page=1")).getJSONObject(0).getString("sha").substring(0, 7); }
+        catch (Exception e) { return "-"; }
     }
 
     // ikon dari APK yang pernah diunduh
