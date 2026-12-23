@@ -83,23 +83,31 @@ class Ui {
 
     LinearLayout.LayoutParams margin(int top) { LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2); p.topMargin = dp(top); return p; }
 
-    // progress bergelombang
+    // lurus saat diam; bergelombang & bergradasi bergerak saat ada proses
     static class Wave extends View {
         final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG); final Path path = new Path(); boolean run; float value;
         Wave(Context c) { super(c); }
         @Override protected void onDraw(Canvas cv) {
             float d = getResources().getDisplayMetrics().density, w = getWidth(), mid = getHeight() / 2f;
-            float end = run ? w * .65f : w * value, shift = run ? (System.currentTimeMillis() % 1200) / 1200f : 0;
             p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(5 * d); p.setStrokeCap(Paint.Cap.ROUND);
-            p.setColor(0x55FFFFFF); cv.drawLine(end + 6 * d, mid, w - 4 * d, mid, p);
-            path.reset();
-            for (float x = 4 * d; x <= end; x += 3) {
-                float y = mid + (float) Math.sin((x / (26 * d) - shift) * 2 * Math.PI) * 3.5f * d;
-                if (x == 4 * d) path.moveTo(x, y); else path.lineTo(x, y);
+            p.setShader(null);
+            if (!run && (value == 0 || value >= 1)) { // tidak ada proses
+                p.setColor(color(PRIMARY)); cv.drawLine(4 * d, mid, w - 4 * d, mid, p);
+                return;
             }
-            p.setColor(color(PRIMARY)); cv.drawPath(path, p);
-            if (run) postInvalidateOnAnimation();
+            long now = System.currentTimeMillis();
+            float end = run ? w * .65f : w * Math.max(.05f, value), shift = (now % 1200) / 1200f;
+            p.setColor(0x55FFFFFF); cv.drawLine(end + 6 * d, mid, w - 4 * d, mid, p);
+            path.reset(); path.moveTo(4 * d, mid + (float) Math.sin((4 / 26f - shift) * 2 * Math.PI) * 3.5f * d);
+            for (float x = 4 * d + 3; x <= end; x += 3)
+                path.lineTo(x, mid + (float) Math.sin((x / (26 * d) - shift) * 2 * Math.PI) * 3.5f * d);
+            float len = 160 * d;
+            LinearGradient g = new LinearGradient(0, 0, len, 0, new int[]{shade(0), shade(70), shade(140), shade(0)}, null, Shader.TileMode.REPEAT);
+            Matrix m = new Matrix(); m.setTranslate((now % 1600) / 1600f * len, 0); g.setLocalMatrix(m);
+            p.setColor(Color.WHITE); p.setShader(g); cv.drawPath(path, p);
+            postInvalidateOnAnimation();
         }
+        static int shade(int add) { return Color.HSVToColor(new float[]{(hue + add + 720) % 360, .75f, .95f}); }
         void running(boolean r, float v) { run = r; value = v; invalidate(); }
     }
 }

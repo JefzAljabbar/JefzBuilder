@@ -1,4 +1,5 @@
 # JefzBuilder
 
 ## Riwayat versi
+- **1.9** (24): bar progress lurus saat diam; bergelombang dengan gradasi bergerak saat ada proses.
 - **1.8** (23): upload langsung tampil di pantauan; notifikasi mengikuti hasil pantauan (tanpa dobel, salah, atau terlewat).
