@@ -62,14 +62,14 @@ public class MainActivity extends Activity implements Builder.Log {
     }
 
     @Override protected void onResume() {
-        super.onResume(); resumed = true; h.post(colors); render(); watch(); h.removeCallbacks(tick); h.post(tick);
+        super.onResume(); resumed = true; Watch.listener = () -> runOnUiThread(this::render); h.post(colors); render(); watch(); h.removeCallbacks(tick); h.post(tick);
         checkInstalled();
         if (tab == 1) { if (openPkg == null) showApps(); else showVersions(openPkg); }
         File f = pending; pending = null;
         if (f != null && getPackageManager().canRequestPackageInstalls() && conflict(f) == null) commit(f);
     }
 
-    @Override protected void onPause() { resumed = false; h.removeCallbacks(colors); h.removeCallbacks(tick); if (loop != null) loop.shutdown();
+    @Override protected void onPause() { resumed = false; Watch.listener = null; h.removeCallbacks(colors); h.removeCallbacks(tick); if (loop != null) loop.shutdown();
         if (Watch.busy > 0) startForegroundService(new Intent(this, BuildService.class));
         else if (!token().isEmpty()) Watch.schedule(this, Watch.SOON);
         super.onPause(); }
@@ -375,14 +375,16 @@ public class MainActivity extends Activity implements Builder.Log {
         }, 0, 5, java.util.concurrent.TimeUnit.SECONDS);
     }
 
-    final Runnable afterUpload = () -> { Watch.dirty = true; if (resumed) watch(); };
-
-    // dipanggil tab Upload setiap ada tulisan sukses ke GitHub
-    void uploaded() {
+    // dipanggil tab Upload saat tulisan ke GitHub mulai & selesai
+    void uploaded(String repo, boolean begin) {
         long now = System.currentTimeMillis();
         boolean start = Watch.expect < now + 50000;
-        Watch.expect = now + 60000; Watch.dirty = true;
-        h.removeCallbacks(afterUpload); h.postDelayed(afterUpload, 1000);
+        Watch.expect = now + 60000;
+        Watch.upload(this, repo, begin);
+        if (!begin) {
+            Watch.dirty = true;
+            h.postDelayed(() -> new Thread(() -> Watch.follow(this)).start(), 3100);
+        }
         if (start)
             try { startForegroundService(new Intent(this, BuildService.class)); }
             catch (Exception e) { Watch.schedule(this, Watch.SOON); }
@@ -448,7 +450,7 @@ public class MainActivity extends Activity implements Builder.Log {
         for (Monitor.Item n : res)
             for (int k = 0; k < remote.size(); k++) {
                 Monitor.Item o = remote.get(k);
-                if (!o.repo.equals(n.repo) || !o.token.equals(n.token)) continue;
+                if (n.uploading || !o.repo.equals(n.repo) || !o.token.equals(n.token)) continue;
                 if (!o.text.equals(n.text) || o.busy != n.busy) changed = true;
                 remote.set(k, n);
             }

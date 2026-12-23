@@ -6,7 +6,7 @@ import org.json.*;
 
 // pantau semua repo yang di-push 24 jam terakhir (hanya membaca)
 class Monitor extends Gh {
-    static class Item { String repo, text, url, token, pushed, done = "", ver = ""; boolean busy, live, waiting; String event = ""; long runId, began, estimate, took; android.graphics.Bitmap icon; Map<String, String> links = new LinkedHashMap<>(); List<Apk> apks = new ArrayList<>(); }
+    static class Item { String repo, text, url, token, pushed, done = "", ver = ""; boolean busy, live, waiting, uploading; String event = ""; long runId, began, estimate, took; android.graphics.Bitmap icon; Map<String, String> links = new LinkedHashMap<>(); List<Apk> apks = new ArrayList<>(); }
     // hasil yang tidak berubah tidak diambil ulang, agar hemat kuota API
     static final Map<String, Item> cache = new java.util.concurrent.ConcurrentHashMap<>();
     Monitor(Context c, String token, Builder.Log log) { super(c, token, log); }
@@ -49,6 +49,12 @@ class Monitor extends Gh {
             if (!r.getString("name").equals(REPO)) b.append(r.getString("full_name")).append(r.optString("pushed_at"));
         }
         return b.toString();
+    }
+
+    // cek satu repo saja, jauh lebih cepat daripada semua repo
+    Item one(String full) throws Exception {
+        JSONObject r = json("GET", API + "/repos/" + full, null);
+        return check(r, r.optString("pushed_at"));
     }
 
     Item check(JSONObject r, String pushed) throws Exception {

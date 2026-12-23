@@ -24,9 +24,10 @@ class Web {
             + "P.dispatchEvent=function(e){if(e.type==='click'&&save(this))return true;return d.call(this,e)};"
             + "document.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('a');if(a&&save(a))e.preventDefault()},true);"
             // lapor ke aplikasi begitu ada upload sukses ke GitHub
-            + "var F=window.fetch,W=function(m,u){return /^(POST|PUT|PATCH|DELETE)$/i.test(m||'GET')&&/api\\.github\\.com\\/(repos|user\\/repos)/.test(u)};"
-            + "window.fetch=function(i,o){var m=(o&&o.method)||(i&&i.method),u=String((i&&i.url)||i);return F.apply(window,arguments).then(function(r){if(r.ok&&W(m,u))JefzApp.uploaded();return r})};"
-            + "var X=XMLHttpRequest.prototype,O=X.open;X.open=function(m,u){if(W(m,String(u)))this.addEventListener('load',function(){if(this.status<300)JefzApp.uploaded()});return O.apply(this,arguments)}})()";
+            + "var F=window.fetch,R=function(m,u){if(!/^(POST|PUT|PATCH|DELETE)$/i.test(m||'GET'))return null;var x=/api\\.github\\.com\\/repos\\/([^\\/?#]+\\/[^\\/?#]+)/.exec(u);return x&&x[1]};"
+            + "window.fetch=function(i,o){var r=R((o&&o.method)||(i&&i.method),String((i&&i.url)||i));if(!r)return F.apply(window,arguments);JefzApp.upload(r,true);return F.apply(window,arguments).finally(function(){JefzApp.upload(r,false)})};"
+            + "var X=XMLHttpRequest.prototype,O=X.open,S=X.send;X.open=function(m,u){this.__r=R(m,String(u));return O.apply(this,arguments)};"
+            + "X.send=function(){var r=this.__r;if(r){JefzApp.upload(r,true);this.addEventListener('loadend',function(){JefzApp.upload(r,false)},{once:true})}return S.apply(this,arguments)}})()";
 
     final MainActivity a; ValueCallback<Uri[]> chooser;
     final SparseArray<File> files = new SparseArray<>(); int next;
@@ -79,7 +80,7 @@ class Web {
         chooser.onReceiveValue(out); chooser = null;
     }
 
-    @JavascriptInterface public void uploaded() { a.runOnUiThread(a::uploaded); }
+    @JavascriptInterface public void upload(String repo, boolean begin) { a.runOnUiThread(() -> a.uploaded(repo, begin)); }
 
     @JavascriptInterface public synchronized int begin(String name) {
         File dir = new File(a.getCacheDir(), "web/" + (++next));

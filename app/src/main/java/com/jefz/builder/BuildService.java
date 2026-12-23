@@ -12,7 +12,7 @@ public class BuildService extends Service {
 
     @Override public int onStartCommand(Intent i, int flags, int id) {
         Watch.channels(this);
-        startForeground(Watch.PROGRESS_ID, Watch.progress(this, "Proses berjalan", "Memeriksa..."));
+        startForeground(Watch.PROGRESS_ID, Watch.running(this));
         if (ex == null) {
             lock = getSystemService(android.os.PowerManager.class).newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "jefz:pantau");
             lock.acquire(3600000L);
