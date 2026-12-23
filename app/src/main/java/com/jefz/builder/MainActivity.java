@@ -200,11 +200,14 @@ public class MainActivity extends Activity implements Builder.Log {
             Store.Info i = Store.info(this, f);
             String date = new java.text.SimpleDateFormat("dd MMM yyyy, HH:mm", new Locale("id")).format(new Date(f.lastModified()));
             String where = f.getPath().startsWith(Store.downloads().getPath()) ? "Download" : "Aplikasi";
-            list.addView(item(i.icon, "v" + i.version + " (" + i.code + ")", f.getName() + "\n" + date + " • " + f.length() / 1024 + " KB • " + where, x ->
-                pop(f.getName(), null, "Install", (Runnable) () -> install(f),
-                    "Simpan ke...", (Runnable) () -> { saving = f; startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                            .setType(Store.MIME).putExtra(Intent.EXTRA_TITLE, f.getName()), SAVE); },
-                    "Hapus APK", (Runnable) () -> askDelete(f, pkg))), ui.margin(10));
+            View card = item(i.icon, "v" + i.version + " (" + i.code + ")", f.getName() + "\n" + date + " • " + f.length() / 1024 + " KB • " + where, x ->
+                pop(f.getName(), null, "Simpan ke...", (Runnable) () -> {
+                    saving = f; startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                            .setType(Store.MIME).putExtra(Intent.EXTRA_TITLE, f.getName()), SAVE);
+                }));
+            iconButton(card, R.drawable.t_down, Ui.PRIMARY, x -> install(f));
+            iconButton(card, R.drawable.t_del, Ui.SOFT, x -> askDelete(f, pkg));
+            list.addView(card, ui.margin(10));
         }
     }
 
@@ -416,11 +419,14 @@ public class MainActivity extends Activity implements Builder.Log {
         step.setText((err == null ? "" : "Ada akun gagal dicek. ") + "Diperbarui " + new java.text.SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date()));
     }
 
-    void downButton(View card, View.OnClickListener l) {
-        FrameLayout box = new FrameLayout(this); ui.shape(box, Ui.PRIMARY, 22);
-        box.addView(ui.icon(R.drawable.t_down, Ui.WHITE), new FrameLayout.LayoutParams(ui.dp(22), ui.dp(22), Gravity.CENTER));
+    void downButton(View card, View.OnClickListener l) { iconButton(card, R.drawable.t_down, Ui.PRIMARY, l); }
+
+    void iconButton(View card, int icon, int color, View.OnClickListener l) {
+        FrameLayout box = new FrameLayout(this); ui.shape(box, color, 22);
+        box.addView(ui.icon(icon, Ui.WHITE), new FrameLayout.LayoutParams(ui.dp(22), ui.dp(22), Gravity.CENTER));
         box.setOnClickListener(l);
-        ((LinearLayout) card).addView(box, new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ui.dp(42), ui.dp(42)); lp.leftMargin = ui.dp(6);
+        ((LinearLayout) card).addView(box, lp);
     }
 
     // progress rinci, diperbarui tiap 4 detik selama popup terbuka
