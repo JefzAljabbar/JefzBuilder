@@ -6,6 +6,8 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
+import android.os.Environment;
+import android.media.MediaScannerConnection;
 import android.os.Build;
 import android.provider.MediaStore;
 import java.io.*;
@@ -43,19 +45,49 @@ class Store {
         return out;
     }
 
-    static List<File> apps(Context c) {
+    static File downloads() {
+        return new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "JefzBuilder");
+    }
+
+    static boolean canRead(Context c) {
+        if (Build.VERSION.SDK_INT >= 30) return Environment.isExternalStorageManager();
+        return c.checkSelfPermission("android.permission.WRITE_EXTERNAL_STORAGE") == PackageManager.PERMISSION_GRANTED;
+    }
+
+    static List<File> all(Context c) {
         List<File> l = new ArrayList<>();
-        File[] d = new File(c.getFilesDir(), "apps").listFiles();
-        if (d != null) for (File f : d) if (!versions(f).isEmpty()) l.add(f);
-        l.sort((a, b) -> Long.compare(versions(b).get(0).lastModified(), versions(a).get(0).lastModified()));
+        Builder.walk(downloads(), ".apk", l);
+        Builder.walk(new File(c.getFilesDir(), "apps"), ".apk", l);
         return l;
     }
 
-    static List<File> versions(File dir) {
-        List<File> l = new ArrayList<>();
-        Builder.walk(dir, ".apk", l);
+    // dikelompokkan per package, terbaru dulu; salinan yang sama hanya tampil sekali
+    static Map<String, List<File>> apps(Context c) {
+        List<File> l = all(c);
+        // sort stabil: bila waktu beda, yang terbaru dulu
         l.sort((a, b) -> Long.compare(b.lastModified(), a.lastModified()));
-        return l;
+        Set<String> seen = new HashSet<>();
+        Map<String, List<File>> m = new LinkedHashMap<>();
+        for (File f : l) {
+            if (!seen.add(f.getName() + ":" + f.length())) continue;
+            PackageInfo p = c.getPackageManager().getPackageArchiveInfo(f.getPath(), 0);
+            m.computeIfAbsent(p == null ? "?" : p.packageName, x -> new ArrayList<>()).add(f);
+        }
+        return m;
+    }
+
+    static boolean delete(Context c, File target) {
+        String name = target.getName(); long size = target.length(); boolean ok = true;
+        for (File f : all(c))
+            if (f.getName().equals(name) && f.length() == size) {
+                if (!f.delete()) ok = false;
+                else {
+                    File dir = f.getParentFile();
+                    if (!dir.equals(downloads())) dir.delete(); // hanya terhapus bila kosong
+                    MediaScannerConnection.scanFile(c, new String[]{f.getPath()}, null, null);
+                }
+            }
+        return ok;
     }
 
     // salinan ke Download/JefzBuilder/<nama aplikasi>/ (Android 10+)

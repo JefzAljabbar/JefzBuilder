@@ -13,113 +13,147 @@ import java.util.*;
 
 public class MainActivity extends Activity implements Builder.Log {
     static final int PICK = 1, SAVE = 2, CHOOSE = 3;
-    static final String[] TABS = {"🔨\nBuild", "📁\nHasil", "🐙\nGitHub", "⬆\nUpload", "⬇\nUnduh"};
-    static final String ACT = "com.jefz.builder.INSTALL";
-    Ui ui; FrameLayout root; LinearLayout tabs; int tab; Web web;
+    static final String[] TABS = {"Beranda", "Hasil", "GitHub", "Upload", "Unduh"};
+    static final int[] ICONS = {R.drawable.t_home, R.drawable.t_folder, R.drawable.t_cloud, R.drawable.t_up, R.drawable.t_down};
+    static final int APP_ICON = android.R.drawable.ic_menu_manage;
+    Ui ui; FrameLayout root; View home; LinearLayout page, tabs; int tab; Web web;
     final android.webkit.WebView[] webs = new android.webkit.WebView[2];
-    Map<String, List<Gh.Apk>> remote; boolean scanning; TextView scanText; int skipped; View home; LinearLayout page;
-    TextView status, step, timer, log; ProgressBar bar; ScrollView logBox; Button bImport, bInstall;
+    Map<String, List<Gh.Apk>> remote; boolean scanning; TextView scanText; int skipped;
+    LinearLayout feed; boolean watching;
+    TextView status, step, timer, mode, log; Ui.Wave wave; ScrollView logBox;
     File apk, pending, saving, installing; String openPkg;
-    boolean running, resumed; long start;
+    boolean running, resumed; long start, installStart;
     final Handler h = new Handler(Looper.getMainLooper());
     final Runnable tick = new Runnable() {
         @Override public void run() { if (!running) return; timer.setText(time()); h.postDelayed(this, 500); }
     };
-
-    final BroadcastReceiver rx = new BroadcastReceiver() {
-        @Override public void onReceive(Context c, Intent i) {
-            int st = i.getIntExtra(PackageInstaller.EXTRA_STATUS, -999);
-            String msg = i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
-            if (st == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-                Intent ask = i.getParcelableExtra(Intent.EXTRA_INTENT);
-                if (ask != null) startActivity(ask.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            } else if (st == PackageInstaller.STATUS_SUCCESS) { add("Terpasang."); state("Terpasang", Ui.GREEN); }
-            else if (st != PackageInstaller.STATUS_FAILURE_ABORTED) {
-                add("Install gagal: " + msg);
-                if (msg != null && (msg.contains("DOWNGRADE") || msg.contains("UPDATE_INCOMPATIBLE"))) askUninstall(installing, msg);
-                else alert("Install gagal", String.valueOf(msg));
-            }
+    final Runnable colors = new Runnable() {
+        @Override public void run() {
+            Ui.tick(); paintAll(); h.postDelayed(this, 80);
         }
     };
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         ui = new Ui(this);
-        getWindow().setStatusBarColor(Ui.BG); getWindow().setNavigationBarColor(Ui.BG);
-        root = new FrameLayout(this); root.setBackgroundColor(Ui.BG); root.setFitsSystemWindows(true);
+        root = new FrameLayout(this);
         home = buildHome(); root.addView(home);
         web = new Web(this);
-        LinearLayout frame = ui.column(); frame.setBackgroundColor(Ui.BG); frame.setFitsSystemWindows(true);
-        root.setFitsSystemWindows(false);
+        LinearLayout frame = ui.column(); frame.setFitsSystemWindows(true);
+        Ui.paint(frame, () -> frame.setBackgroundColor(Ui.color(Ui.BG)));
         frame.addView(root, new LinearLayout.LayoutParams(-1, 0, 1));
-        tabs = new LinearLayout(this); tabs.setBackgroundColor(Ui.CARD);
-        for (int i = 0; i < TABS.length; i++) {
-            final int n = i;
-            TextView t = ui.text(TABS[i], 12, Ui.MUTED, true);
-            t.setGravity(Gravity.CENTER); t.setPadding(0, ui.dp(8), 0, ui.dp(8));
-            t.setOnClickListener(x -> select(n));
-            tabs.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
-        }
-        frame.addView(tabs);
+        frame.addView(buildTabs());
         setContentView(frame);
+        channels();
+        if (Build.VERSION.SDK_INT >= 33) requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 9);
         select(0);
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(rx, new IntentFilter(ACT), Context.RECEIVER_NOT_EXPORTED);
-        else registerReceiver(rx, new IntentFilter(ACT));
+        if (Build.VERSION.SDK_INT < 30) requestStorage();
+        fromNotification(getIntent());
     }
 
-    @Override protected void onDestroy() { unregisterReceiver(rx); super.onDestroy(); }
+    void paintAll() {
+        Ui.apply(getWindow().getDecorView());
+        getWindow().setStatusBarColor(Ui.color(Ui.BG)); getWindow().setNavigationBarColor(Ui.color(Ui.CARD));
+        if (wave != null) wave.invalidate();
+    }
 
-    // lanjutkan install setelah kembali dari izin / uninstall
     @Override protected void onResume() {
-        super.onResume(); resumed = true;
+        super.onResume(); resumed = true; h.post(colors); h.removeCallbacks(watch); h.post(watch);
+        checkInstalled();
+        if (tab == 1) { if (openPkg == null) showApps(); else showVersions(openPkg); }
         File f = pending; pending = null;
         if (f != null && getPackageManager().canRequestPackageInstalls() && conflict(f) == null) commit(f);
     }
 
-    @Override protected void onPause() { resumed = false; super.onPause(); }
+    @Override protected void onPause() { resumed = false; h.removeCallbacks(colors); h.removeCallbacks(watch); super.onPause(); }
+
+    @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); fromNotification(i); }
+
+    // ketuk notifikasi sukses -> langsung install (dijalankan lewat onResume)
+    void fromNotification(Intent i) {
+        String p = i.getStringExtra("apk");
+        if (p == null) return;
+        i.removeExtra("apk");
+        File f = new File(p);
+        if (!f.exists()) return;
+        select(0);
+        if (resumed) install(f); else pending = f;
+    }
 
     // ---------- tampilan ----------
     View buildHome() {
-        LinearLayout v = ui.column(); v.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(18));
-        LinearLayout head = ui.card(ui.gradient(0xFF6D28D9, 0xFF0EA5E9, 22));
-        head.addView(ui.text("JefzBuilder", 28, -1, true));
-        head.addView(ui.text("Import ZIP, tunggu, install.", 14, 0xDDFFFFFF, false));
-        v.addView(head, ui.margin(0));
+        LinearLayout v = ui.column(); v.setPadding(ui.dp(18), ui.dp(16), ui.dp(18), ui.dp(12));
+        LinearLayout head = new LinearLayout(this); head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView avatar = ui.text("J", 18, Ui.ON, true); avatar.setGravity(Gravity.CENTER); ui.shape(avatar, Ui.BOX, 24);
+        head.addView(avatar, new LinearLayout.LayoutParams(ui.dp(46), ui.dp(46)));
+        LinearLayout hello = ui.column(); hello.setPadding(ui.dp(12), 0, 0, 0);
+        hello.addView(ui.text(new java.text.SimpleDateFormat("EEEE, d MMMM", new Locale("id")).format(new Date()), 12, Ui.MUTED, false));
+        hello.addView(ui.text("JefzBuilder", 20, Ui.ON, true));
+        head.addView(hello);
+        v.addView(head);
 
-        LinearLayout card = ui.card(ui.round(Ui.CARD, 18));
-        LinearLayout row = new LinearLayout(this); row.setGravity(Gravity.CENTER_VERTICAL);
-        status = ui.text("Siap", 18, -1, true);
-        timer = ui.text("00:00", 26, Ui.CYAN, true); timer.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        row.addView(status, new LinearLayout.LayoutParams(0, -2, 1)); row.addView(timer);
-        card.addView(row);
-        step = ui.text("Pilih ZIP proyek untuk mulai", 13, Ui.MUTED, false); card.addView(step);
-        bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        bar.setIndeterminate(true); bar.setVisibility(View.INVISIBLE); card.addView(bar);
-        v.addView(card, ui.margin(14));
+        LinearLayout card = ui.card(Ui.BOX);
+        status = ui.text("Memantau GitHub", 13, Ui.ON, false); card.addView(status);
+        timer = ui.text("00:00", 44, Ui.ON, true); card.addView(timer);
+        step = ui.text("Upload lewat tab Upload, hasilnya muncul di sini", 12, Ui.ON, false); step.setSingleLine(true); card.addView(step);
+        wave = new Ui.Wave(this); card.addView(wave, new LinearLayout.LayoutParams(-1, ui.dp(26)));
+        mode = ui.text("Cek otomatis tiap 30 detik", 12, Ui.ON, true); card.addView(mode);
+        v.addView(card, ui.margin(16));
 
-        bImport = ui.button("IMPORT ZIP", ui.gradient(0xFF7C3AED, 0xFF2563EB, 16), x -> startActivityForResult(
-                new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PICK));
-        v.addView(bImport, ui.margin(14));
-        bInstall = ui.button("INSTALL APK", ui.gradient(0xFF059669, 0xFF10B981, 16), x -> install(apk));
-        bInstall.setVisibility(View.GONE); v.addView(bInstall, ui.margin(10));
+        LinearLayout actions = new LinearLayout(this);
+        action(actions, "Install", R.drawable.t_down, Ui.BOX, Ui.ON, x -> {
+            if (apk == null) Toast.makeText(this, "Belum ada APK", Toast.LENGTH_SHORT).show(); else install(apk);
+        });
+        action(actions, "Aplikasi", R.drawable.t_folder, Ui.CARD, Ui.ON, x -> select(1));
+        action(actions, "Token", R.drawable.t_key, Ui.SOFT, Ui.ON, x -> askToken());
+        v.addView(actions, ui.margin(16));
 
-        logBox = new ScrollView(this); logBox.setBackground(ui.round(0xFF070B16, 14));
-        log = ui.text("", 11, 0xFF9FB3C8, false); log.setTypeface(Typeface.MONOSPACE);
-        log.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12)); log.setTextIsSelectable(true);
-        logBox.addView(log);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, 0, 1); lp.topMargin = ui.dp(14);
+        v.addView(ui.text("Pantauan GitHub", 17, Ui.ON, true), ui.margin(16));
+        logBox = new ScrollView(this); ui.shape(logBox, Ui.CARD, 24);
+        log = ui.text("", 11, Ui.MUTED, false); log.setTypeface(Typeface.MONOSPACE);
+        log.setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12)); log.setTextIsSelectable(true);
+        LinearLayout body = ui.column(); feed = ui.column(); body.addView(feed); body.addView(log); logBox.addView(body);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, 0, 1); lp.topMargin = ui.dp(8);
         v.addView(logBox, lp);
-
-        v.addView(ui.button("TOKEN GITHUB", ui.round(Ui.CARD, 14), x -> askToken()), ui.margin(12));
         return v;
+    }
+
+    View action(LinearLayout row, String label, int icon, int bg, int fg, View.OnClickListener l) {
+        LinearLayout v = ui.column(); v.setGravity(Gravity.CENTER_HORIZONTAL);
+        FrameLayout box = new FrameLayout(this); ui.shape(box, bg, 22);
+        box.addView(ui.icon(icon, fg), new FrameLayout.LayoutParams(ui.dp(24), ui.dp(24), Gravity.CENTER));
+        v.addView(box, new LinearLayout.LayoutParams(ui.dp(58), ui.dp(58)));
+        TextView t = ui.text(label, 12, Ui.ON, false); t.setGravity(Gravity.CENTER); v.addView(t, ui.margin(6));
+        box.setOnClickListener(l);
+        row.addView(v, new LinearLayout.LayoutParams(0, -2, 1));
+        return box;
+    }
+
+    View buildTabs() {
+        tabs = new LinearLayout(this); tabs.setPadding(0, ui.dp(8), 0, ui.dp(8));
+        Ui.paint(tabs, () -> tabs.setBackgroundColor(Ui.color(Ui.CARD)));
+        for (int i = 0; i < TABS.length; i++) {
+            final int n = i;
+            LinearLayout t = ui.column(); t.setGravity(Gravity.CENTER_HORIZONTAL);
+            FrameLayout pill = new FrameLayout(this);
+            android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable(); g.setCornerRadius(ui.dp(18));
+            pill.setBackground(g);
+            Ui.paint(pill, () -> g.setColor(tab == n ? Ui.color(Ui.BOX) : 0));
+            pill.addView(ui.icon(ICONS[i], Ui.ON), new FrameLayout.LayoutParams(ui.dp(22), ui.dp(22), Gravity.CENTER));
+            t.addView(pill, new LinearLayout.LayoutParams(ui.dp(56), ui.dp(32)));
+            t.addView(ui.text(TABS[i], 11, Ui.ON, true), new LinearLayout.LayoutParams(-2, -2));
+            t.setOnClickListener(x -> select(n));
+            tabs.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        return tabs;
     }
 
     LinearLayout newPage(String title) {
         clearPage();
-        page = ui.column(); page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(18));
-        page.addView(ui.text(title, 24, -1, true));
+        page = ui.column(); page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), 0);
+        page.addView(ui.text(title, 26, Ui.ON, true));
         ScrollView s = new ScrollView(this);
-        LinearLayout list = ui.column(); s.addView(list);
+        LinearLayout list = ui.column(); list.setPadding(0, 0, 0, ui.dp(16)); s.addView(list);
         page.addView(s, new LinearLayout.LayoutParams(-1, 0, 1));
         root.addView(page);
         return list;
@@ -127,11 +161,14 @@ public class MainActivity extends Activity implements Builder.Log {
 
     View item(android.graphics.drawable.Drawable icon, String title, String sub, View.OnClickListener l) {
         LinearLayout r = new LinearLayout(this); r.setGravity(Gravity.CENTER_VERTICAL);
-        r.setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14)); r.setBackground(ui.ripple(ui.round(Ui.CARD, 16)));
-        ImageView im = new ImageView(this); im.setImageDrawable(icon);
-        r.addView(im, new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
+        r.setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14)); ui.shape(r, Ui.CARD, 24);
+        FrameLayout box = new FrameLayout(this); ui.shape(box, Ui.BOX, 22);
+        ImageView im = new ImageView(this);
+        if (icon != null) im.setImageDrawable(icon); else im.setImageResource(APP_ICON);
+        box.addView(im, new FrameLayout.LayoutParams(ui.dp(32), ui.dp(32), Gravity.CENTER));
+        r.addView(box, new LinearLayout.LayoutParams(ui.dp(46), ui.dp(46)));
         LinearLayout t = ui.column(); t.setPadding(ui.dp(12), 0, 0, 0);
-        t.addView(ui.text(title, 16, -1, true)); t.addView(ui.text(sub, 12, Ui.MUTED, false));
+        t.addView(ui.text(title, 15, Ui.ON, true)); t.addView(ui.text(sub, 12, Ui.MUTED, false));
         r.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
         r.setOnClickListener(l);
         return r;
@@ -140,36 +177,54 @@ public class MainActivity extends Activity implements Builder.Log {
     void showApps() {
         openPkg = null;
         LinearLayout list = newPage("Aplikasi Saya");
-        List<File> apps = Store.apps(this);
-        if (apps.isEmpty()) list.addView(ui.text("Belum ada aplikasi yang berhasil di-build.", 14, Ui.MUTED, false), ui.margin(14));
-        for (File dir : apps) {
-            List<File> vs = Store.versions(dir);
-            Store.Info i = Store.info(this, vs.get(0));
-            list.addView(item(i.icon, "📁 " + i.label, dir.getName() + " • " + vs.size() + " versi", x -> showVersions(dir)), ui.margin(10));
+        if (!Store.canRead(this)) list.addView(ui.pill("Izinkan akses Download/JefzBuilder", Ui.PRIMARY, Ui.WHITE, x -> requestStorage()), ui.margin(12));
+        Map<String, List<File>> apps = Store.apps(this);
+        if (apps.isEmpty()) list.addView(ui.text("Belum ada APK.", 14, Ui.MUTED, false), ui.margin(14));
+        for (Map.Entry<String, List<File>> e : apps.entrySet()) {
+            Store.Info i = Store.info(this, e.getValue().get(0));
+            String label = i.label.equals("?") ? "APK tidak terbaca" : i.label;
+            list.addView(item(i.icon, label, e.getValue().size() + " file APK", x -> showVersions(e.getKey())), ui.margin(10));
         }
     }
 
-    void showVersions(File dir) {
-        openPkg = dir.getName();
-        List<File> vs = Store.versions(dir);
-        if (vs.isEmpty()) { showApps(); return; }
-        LinearLayout list = newPage(Store.info(this, vs.get(0)).label);
+    void showVersions(String pkg) {
+        List<File> vs = Store.apps(this).get(pkg);
+        if (vs == null) { showApps(); return; }
+        String label = Store.info(this, vs.get(0)).label;
+        LinearLayout list = newPage(label.equals("?") ? "APK tidak terbaca" : label);
+        openPkg = pkg;
         for (File f : vs) {
             Store.Info i = Store.info(this, f);
             String date = new java.text.SimpleDateFormat("dd MMM yyyy, HH:mm", new Locale("id")).format(new Date(f.lastModified()));
-            list.addView(item(i.icon, "v" + i.version + " (" + i.code + ")", date + " • " + f.length() / 1024 + " KB", x ->
-                new AlertDialog.Builder(this).setTitle("v" + i.version).setItems(new String[]{"Install", "Simpan ke...", "Hapus"}, (d, w) -> {
+            String where = f.getPath().startsWith(Store.downloads().getPath()) ? "Download" : "Aplikasi";
+            list.addView(item(i.icon, "v" + i.version + " (" + i.code + ")", f.getName() + "\n" + date + " • " + f.length() / 1024 + " KB • " + where, x ->
+                new AlertDialog.Builder(this).setTitle(f.getName()).setItems(new String[]{"Install", "Simpan ke...", "Hapus APK"}, (d, w) -> {
                     if (w == 0) install(f);
                     else if (w == 1) { saving = f; startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                             .setType(Store.MIME).putExtra(Intent.EXTRA_TITLE, f.getName()), SAVE); }
-                    else {
-                        f.delete(); if (f.equals(apk)) { apk = null; bInstall.setVisibility(View.GONE); }
-                        if (Store.versions(dir).isEmpty()) dir.delete();
-                        showVersions(dir);
-                    }
+                    else askDelete(f, pkg);
                 }).show()), ui.margin(10));
         }
     }
+
+    void askDelete(File f, String pkg) {
+        new AlertDialog.Builder(this).setTitle("Hapus APK?").setMessage(f.getName() + " akan dihapus permanen, termasuk salinannya.")
+                .setPositiveButton("Hapus", (d, w) -> {
+                    if (!Store.delete(this, f)) alert("Gagal menghapus", "Beri izin akses file, lalu coba lagi.");
+                    if (apk != null && !apk.exists()) apk = null;
+                    showVersions(pkg);
+                }).setNegativeButton("Batal", null).show();
+    }
+
+    void requestStorage() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + getPackageName())));
+            } catch (Exception e) { startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)); }
+        } else if (!Store.canRead(this)) requestPermissions(new String[]{"android.permission.READ_EXTERNAL_STORAGE", "android.permission.WRITE_EXTERNAL_STORAGE"}, 10);
+    }
+
+    @Override public void onRequestPermissionsResult(int req, String[] p, int[] r) { if (req == 10 && tab == 1) showApps(); }
 
     void clearPage() {
         if (page != null) { root.removeView(page); page = null; }
@@ -179,7 +234,6 @@ public class MainActivity extends Activity implements Builder.Log {
 
     void select(int n) {
         tab = n; openPkg = null; clearPage();
-        for (int i = 0; i < tabs.getChildCount(); i++) ((TextView) tabs.getChildAt(i)).setTextColor(i == n ? Ui.CYAN : Ui.MUTED);
         if (n == 0) home.setVisibility(View.VISIBLE);
         else if (n == 1) showApps();
         else if (n == 2) showRemote();
@@ -188,12 +242,14 @@ public class MainActivity extends Activity implements Builder.Log {
             if (webs[w] == null) { webs[w] = web.create("https://" + Web.HOST + (w == 0 ? "/JefzUploader/" : "/JefzDownloader/")); root.addView(webs[w]); }
             webs[w].setVisibility(View.VISIBLE);
         }
+        Ui.apply(tabs);
     }
 
     @Override public void onBackPressed() {
         if (tab >= 3 && webs[tab - 3].canGoBack()) webs[tab - 3].goBack();
         else if (openPkg != null) select(tab);
         else if (tab != 0) select(0);
+        else if (running) moveTaskToBack(true);
         else super.onBackPressed();
     }
 
@@ -201,22 +257,22 @@ public class MainActivity extends Activity implements Builder.Log {
     void showRemote() {
         openPkg = null;
         LinearLayout list = newPage("APK di GitHub");
-        list.addView(ui.button("MUAT ULANG", ui.gradient(0xFF7C3AED, 0xFF2563EB, 14), x -> scan()), ui.margin(12));
+        list.addView(ui.pill("Muat ulang", Ui.PRIMARY, Ui.WHITE, x -> scan()), ui.margin(12));
         scanText = ui.text(scanning ? "Memeriksa repo..." : "", 13, Ui.MUTED, false); list.addView(scanText, ui.margin(8));
         if (remote == null) { if (!scanning) scan(); return; }
         if (skipped > 0) scanText.setText("Sebagian data tidak terbaca. Token perlu izin Contents dan Actions.");
         else if (remote.isEmpty()) scanText.setText("Tidak ada APK di repo.");
         for (Map.Entry<String, List<Gh.Apk>> e : remote.entrySet())
-            list.addView(item(getDrawable(R.drawable.ic), "📁 " + e.getKey(), e.getValue().size() + " APK / artifact",
+            list.addView(item(null, e.getKey(), "📁 " + e.getValue().size() + " APK / artifact",
                     x -> showRepo(e.getKey(), e.getValue())), ui.margin(10));
     }
 
     void showRepo(String repo, List<Gh.Apk> apks) {
-        openPkg = repo;
         LinearLayout list = newPage(repo);
+        openPkg = repo;
         for (Gh.Apk a : apks) {
             String sub = a.info + (a.date.length() >= 10 ? " • " + a.date.substring(0, 10) : "") + " • " + a.size / 1024 + " KB";
-            list.addView(item(getDrawable(R.drawable.ic), a.name, sub, x -> fetch(a)), ui.margin(10));
+            list.addView(item(null, a.name, sub, x -> fetch(a)), ui.margin(10));
         }
     }
 
@@ -237,47 +293,123 @@ public class MainActivity extends Activity implements Builder.Log {
         }).start();
     }
 
-    void fetch(Gh.Apk a) {
+    void fetch(Gh.Apk a) { fetch(a, token()); }
+
+    void fetch(Gh.Apk a, String key) {
         AlertDialog wait = new AlertDialog.Builder(this).setMessage("Mengunduh " + a.name + "...").setCancelable(false).show();
         new Thread(() -> {
             File f = null; String error = null;
-            try { f = new Gh(this, token(), this).download(a); } catch (Exception e) { error = e.getMessage(); }
+            try { f = new Gh(this, key, this).download(a); } catch (Exception e) { error = e.getMessage(); }
             final File out = f; final String err = error;
             runOnUiThread(() -> { wait.dismiss(); if (out != null) downloaded(out); else alert("Gagal mengunduh", err); });
         }).start();
     }
 
-    // simpan ke Download, bila APK langsung tawarkan install
+    // APK masuk Hasil; selain APK langsung ke Download
     void downloaded(File f) {
-        boolean isApk = f.getName().toLowerCase(Locale.US).endsWith(".apk");
-        String saved = Store.save(this, f, "Download/JefzBuilder/GitHub", isApk ? Store.MIME : "application/octet-stream");
-        Toast.makeText(this, saved != null ? "Tersimpan di " + saved : "Unduhan selesai", Toast.LENGTH_LONG).show();
-        if (isApk && resumed) install(f);
+        if (!f.getName().toLowerCase(Locale.US).endsWith(".apk")) {
+            String saved = Store.save(this, f, "Download/JefzBuilder/GitHub", "application/octet-stream");
+            Toast.makeText(this, saved != null ? "Tersimpan di " + saved : "Gagal menyimpan", Toast.LENGTH_LONG).show();
+            return;
+        }
+        try {
+            File out = Store.add(this, f); // APK asli dari GitHub, tidak diubah
+            String saved = Store.export(this, out);
+            apk = out; step.setText(out.getName());
+            if (saved != null) add("Tersimpan di " + saved);
+            if (resumed) install(out);
+        } catch (Exception e) { alert("Gagal menyimpan APK", String.valueOf(e.getMessage())); }
     }
 
-    // ---------- status ----------
-    String time() { long s = (SystemClock.elapsedRealtime() - start) / 1000; return String.format(Locale.US, "%02d:%02d", s / 60, s % 60); }
+    // ---------- pemantau ----------
+    final Runnable watch = new Runnable() {
+        @Override public void run() { check(); h.postDelayed(this, 30000); }
+    };
 
-    void state(String s, int color) { status.setText(s); status.setTextColor(color); }
+    void check() {
+        if (watching) return;
+        if (token().isEmpty()) { step.setText("Isi token GitHub dulu"); return; }
+        watching = true;
+        new Thread(() -> {
+            List<Monitor.Item> items = null; String error = null;
+            List<Monitor.Item> all = new ArrayList<>(); String failed = null;
+            for (String t : tokens()) // tiap token = satu akun
+                try { all.addAll(new Monitor(this, t, this).latest()); } catch (Exception e) { failed = e.getMessage(); }
+            all.sort((a, b) -> a.busy != b.busy ? (a.busy ? -1 : 1) : b.pushed.compareTo(a.pushed));
+            if (!all.isEmpty() || failed == null) items = all;
+            error = failed;
+            final List<Monitor.Item> res = items; final String err = error;
+            runOnUiThread(() -> {
+                watching = false;
+                if (res == null) { step.setText("Gagal cek: " + err); return; }
+                feed.removeAllViews(); boolean busy = false;
+                for (Monitor.Item i : res) {
+                    busy |= i.busy;
+                    feed.addView(item(null, i.repo, i.text, x -> open(i)), ui.margin(8));
+                }
+                wave.running(busy, busy ? 0 : 1);
+                status.setText(busy ? "Sedang membangun" : "Memantau GitHub");
+                step.setText((err == null ? "" : "Ada akun gagal dicek. ") + "Diperbarui " + new java.text.SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date()));
+            });
+        }).start();
+    }
+
+    void open(Monitor.Item i) {
+        if (i.apks.size() == 1) fetch(i.apks.get(0), i.token);
+        else if (!i.apks.isEmpty()) {
+            String[] names = new String[i.apks.size()];
+            for (int k = 0; k < names.length; k++) names[k] = i.apks.get(k).name + " (" + i.apks.get(k).info + ")";
+            new AlertDialog.Builder(this).setTitle(i.repo).setItems(names, (d, w) -> fetch(i.apks.get(w), i.token)).show();
+        } else if (i.url != null) web.open(Uri.parse(i.url));
+    }
+
+    // ---------- status & notifikasi ----------
+    String time() { long s = (SystemClock.elapsedRealtime() - start) / 1000; return String.format(Locale.US, "%02d:%02d", s / 60, s % 60); }
 
     @Override public void add(String s) {
         runOnUiThread(() -> {
-            if (s.startsWith("[")) step.setText(s.substring(s.indexOf(']') + 1).trim());
+            if (s.startsWith("[")) progress(s.substring(s.indexOf(']') + 1).trim());
+            if (s.startsWith("Mode:")) mode.setText(s);
             log.append(s + "\n"); logBox.post(() -> logBox.fullScroll(View.FOCUS_DOWN));
         });
     }
 
-    @Override public void step(String s) { add("  • " + s); runOnUiThread(() -> step.setText(s)); }
+    @Override public void step(String s) { add("  • " + s); runOnUiThread(() -> progress(s)); }
+
+    void progress(String s) {
+        step.setText(s);
+        if (running) getSystemService(NotificationManager.class).notify(BuildService.ID, BuildService.make(this, s));
+    }
+
+    void channels() {
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        nm.createNotificationChannel(new NotificationChannel(BuildService.PROGRESS, "Proses build", NotificationManager.IMPORTANCE_LOW));
+        nm.createNotificationChannel(new NotificationChannel("hasil", "Hasil build", NotificationManager.IMPORTANCE_HIGH));
+    }
+
+    void notifyDone(File f, String error) {
+        Intent open = new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        if (f != null) open.putExtra("apk", f.getPath());
+        PendingIntent pi = PendingIntent.getActivity(this, 1, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        String text = f != null ? "Ketuk untuk install " + f.getName() : String.valueOf(error);
+        getSystemService(NotificationManager.class).notify(2, new Notification.Builder(this, "hasil")
+                .setSmallIcon(APP_ICON).setContentTitle(f != null ? "Build sukses" : "Build gagal").setContentText(text)
+                .setStyle(new Notification.BigTextStyle().bigText(text)).setContentIntent(pi).setAutoCancel(true).build());
+    }
 
     void alert(String title, String msg) { new AlertDialog.Builder(this).setTitle(title).setMessage(msg).setPositiveButton("OK", null).show(); }
 
-    String token() { return getPreferences(MODE_PRIVATE).getString("token", ""); }
+    String saved() { return getPreferences(MODE_PRIVATE).getString("token", "").trim(); }
+
+    List<String> tokens() { return saved().isEmpty() ? new ArrayList<>() : Arrays.asList(saved().split("\\s+")); }
+
+    String token() { return tokens().isEmpty() ? "" : tokens().get(0); }
 
     void askToken() {
         EditText e = new EditText(this);
-        e.setHint("ghp_..."); e.setText(token());
-        e.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        new AlertDialog.Builder(this).setTitle("Token GitHub").setView(e)
+        e.setHint("Satu token per baris"); e.setText(saved()); e.setMinLines(3);
+        e.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        new AlertDialog.Builder(this).setTitle("Token GitHub (per akun)").setView(e)
                 .setPositiveButton("Simpan", (d, w) -> getPreferences(MODE_PRIVATE).edit().putString("token", e.getText().toString().trim()).apply())
                 .setNegativeButton("Batal", null).show();
     }
@@ -287,61 +419,11 @@ public class MainActivity extends Activity implements Builder.Log {
         if (req == CHOOSE) { web.result(res, data); return; }
         if (res != RESULT_OK || data == null) return;
         Uri uri = data.getData();
-        if (req == PICK) build(uri);
-        else if (req == SAVE && saving != null) {
+        if (req == SAVE && saving != null) {
             try (InputStream in = new FileInputStream(saving); OutputStream out = getContentResolver().openOutputStream(uri)) {
                 Builder.copy(in, out); Toast.makeText(this, "Tersimpan", Toast.LENGTH_SHORT).show();
             } catch (Exception e) { alert("Gagal simpan", String.valueOf(e)); }
         }
-    }
-
-    void build(Uri uri) {
-        log.setText(""); apk = null; running = true; start = SystemClock.elapsedRealtime();
-        bImport.setEnabled(false); bImport.setAlpha(.4f); bInstall.setVisibility(View.GONE); bar.setVisibility(View.VISIBLE);
-        state("Membangun...", Ui.CYAN); step.setText("Membaca ZIP"); h.post(tick);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        new Thread(null, () -> {
-            File out = null; String error = null;
-            try {
-                File zip = new File(getCacheDir(), "input.zip");
-                try (InputStream in = getContentResolver().openInputStream(uri); OutputStream o = new FileOutputStream(zip)) { Builder.copy(in, o); }
-                out = Store.add(this, compile(zip));
-                String saved = Store.export(this, out);
-                if (saved != null) add("Salinan: " + saved);
-            } catch (Throwable e) { error = String.valueOf(e.getMessage()); add("BUILD GAGAL: " + error); }
-            final File f = out; final String err = error;
-            runOnUiThread(() -> {
-                running = false; apk = f; timer.setText(time());
-                bImport.setEnabled(true); bImport.setAlpha(1); bar.setVisibility(View.INVISIBLE);
-                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                if (f == null) { state("Build gagal", Ui.RED); step.setText("Lihat detail di log"); return; }
-                state("Build sukses", Ui.GREEN); step.setText(f.getName()); bInstall.setVisibility(View.VISIBLE);
-                if (resumed) install(f);
-            });
-        }, "build", 8L * 1024 * 1024).start();
-    }
-
-    // otomatis: offline bila proyek sederhana, selain itu GitHub
-    File compile(File zip) throws Exception {
-        String why = Builder.needsCloud(this, zip);
-        if (why == null) {
-            add("Mode: OFFLINE");
-            try (InputStream in = new FileInputStream(zip)) { return new Builder(this, this).build(in); }
-            catch (Throwable e) {
-                if (token().isEmpty()) throw new Exception(e.getMessage());
-                add("Offline gagal, pindah ke online:\n" + e.getMessage());
-            }
-        } else add("Mode: ONLINE (" + why + ")");
-        if (token().isEmpty()) { runOnUiThread(this::askToken); throw new Exception("Isi token GitHub dulu, lalu import lagi"); }
-        File raw;
-        try (InputStream in = new FileInputStream(zip)) { raw = new Cloud(this, token(), this).build(in); }
-        // tanda tangan disamakan dengan build offline agar bisa saling menimpa
-        step("Tanda tangan APK");
-        PackageInfo p = getPackageManager().getPackageArchiveInfo(raw.getPath(), 0);
-        if (p == null) throw new Exception("APK hasil download rusak");
-        File signed = new File(getCacheDir(), "signed.apk");
-        new Builder(this, this).sign(raw, signed, p.applicationInfo.minSdkVersion);
-        return signed;
     }
 
     // ---------- install ----------
@@ -358,7 +440,6 @@ public class MainActivity extends Activity implements Builder.Log {
     }
 
     void askUninstall(File f, String why) {
-        if (f == null) return;
         PackageInfo n = getPackageManager().getPackageArchiveInfo(f.getPath(), 0);
         if (n == null) return;
         new AlertDialog.Builder(this).setTitle("Perlu uninstall versi lama").setMessage(why + "\n\nData aplikasi lama akan HILANG.")
@@ -378,18 +459,23 @@ public class MainActivity extends Activity implements Builder.Log {
         if (why != null) askUninstall(f, why); else commit(f);
     }
 
+    // pakai installer bawaan Android: konfirmasi, progres, lalu tombol Buka
     void commit(File f) {
-        installing = f;
+        installing = f; installStart = System.currentTimeMillis();
         try {
-            PackageInstaller pi = getPackageManager().getPackageInstaller();
-            int id = pi.createSession(new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL));
-            try (PackageInstaller.Session s = pi.openSession(id)) {
-                try (InputStream in = new FileInputStream(f); OutputStream out = s.openWrite("app.apk", 0, f.length())) {
-                    Builder.copy(in, out); s.fsync(out);
-                }
-                int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
-                s.commit(PendingIntent.getBroadcast(this, id, new Intent(ACT).setPackage(getPackageName()), flags).getIntentSender());
-            }
+            startActivity(new Intent(Intent.ACTION_INSTALL_PACKAGE).setData(ApkProvider.uri(f))
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
         } catch (Exception e) { alert("Install gagal", String.valueOf(e)); }
+    }
+
+    void checkInstalled() {
+        if (installing == null) return;
+        PackageInfo n = getPackageManager().getPackageArchiveInfo(installing.getPath(), 0);
+        if (n == null) return;
+        try {
+            if (getPackageManager().getPackageInfo(n.packageName, 0).lastUpdateTime >= installStart) {
+                status.setText("Terpasang"); installing = null;
+            }
+        } catch (PackageManager.NameNotFoundException ignored) { }
     }
 }

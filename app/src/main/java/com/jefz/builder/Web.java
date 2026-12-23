@@ -32,7 +32,8 @@ class Web {
         WebView w = new WebView(a);
         WebSettings s = w.getSettings();
         s.setJavaScriptEnabled(true); s.setDomStorageEnabled(true);
-        w.setBackgroundColor(Ui.BG);
+        w.setBackgroundColor(Ui.color(Ui.BG));
+        if (android.os.Build.VERSION.SDK_INT >= 33) s.setAlgorithmicDarkeningAllowed(true);
         w.addJavascriptInterface(this, "JefzApp");
         w.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
