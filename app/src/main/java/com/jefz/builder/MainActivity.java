@@ -355,12 +355,12 @@ public class MainActivity extends Activity implements Builder.Log {
     }
 
     void open(Monitor.Item i) {
-        if (i.apks.size() == 1) fetch(i.apks.get(0), i.token);
-        else if (!i.apks.isEmpty()) {
-            String[] names = new String[i.apks.size()];
-            for (int k = 0; k < names.length; k++) names[k] = i.apks.get(k).name + " (" + i.apks.get(k).info + ")";
-            new AlertDialog.Builder(this).setTitle(i.repo).setItems(names, (d, w) -> fetch(i.apks.get(w), i.token)).show();
-        } else if (i.url != null) web.open(Uri.parse(i.url));
+        List<String> names = new ArrayList<>();
+        List<Runnable> acts = new ArrayList<>();
+        for (String u : i.links.keySet()) { names.add("Buka " + u); acts.add(() -> web.open(Uri.parse(u))); }
+        for (Gh.Apk a : i.apks) { names.add("Download " + a.name + " (" + a.info + ")"); acts.add(() -> fetch(a, i.token)); }
+        if (i.url != null) { names.add("Lihat di GitHub"); acts.add(() -> web.open(Uri.parse(i.url))); }
+        new AlertDialog.Builder(this).setTitle(i.repo).setItems(names.toArray(new String[0]), (d, w) -> acts.get(w).run()).show();
     }
 
     // ---------- status & notifikasi ----------
