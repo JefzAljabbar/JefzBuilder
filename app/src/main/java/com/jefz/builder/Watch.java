@@ -35,6 +35,7 @@ public class Watch extends JobService {
         if (all.isEmpty() && failed != null) return;
         items = all;
         last = System.currentTimeMillis();
+        Snapshot.save(c, "items", all);
         channels(c);
         NotificationManager nm = c.getSystemService(NotificationManager.class);
         SharedPreferences seen = c.getSharedPreferences("seen", MODE_PRIVATE);

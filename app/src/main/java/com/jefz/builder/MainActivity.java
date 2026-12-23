@@ -45,6 +45,9 @@ public class MainActivity extends Activity implements Builder.Log {
         frame.addView(buildTabs());
         setContentView(frame);
         channels();
+        if (Watch.items == null) Watch.items = Snapshot.load(this, "items", tokens());
+        remote = Snapshot.load(this, "remote", tokens());
+        if (!token().isEmpty()) scan(); // siapkan tab GitHub di latar belakang
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 9);
         select(0);
         if (Build.VERSION.SDK_INT < 30) requestStorage();
@@ -303,8 +306,8 @@ public class MainActivity extends Activity implements Builder.Log {
             final String err = failed;
             runOnUiThread(() -> {
                 scanning = false;
-                if (!all.isEmpty() || err == null) remote = all;
-                else remote = new ArrayList<>();
+                if (!all.isEmpty() || err == null) { remote = all; Snapshot.save(this, "remote", all); }
+                else if (remote == null) remote = new ArrayList<>();
                 if (tab == 2) showRemote();
                 if (err != null) alert("Gagal memuat", err);
             });
