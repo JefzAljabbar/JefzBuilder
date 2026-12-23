@@ -18,7 +18,7 @@ public class MainActivity extends Activity implements Builder.Log {
     static final int APP_ICON = android.R.drawable.ic_menu_manage;
     Ui ui; FrameLayout root; View home; LinearLayout page, tabs; int tab; Web web;
     final android.webkit.WebView[] webs = new android.webkit.WebView[2];
-    List<Monitor.Item> remote; boolean scanning;
+    List<Monitor.Item> remote; boolean scanning; String scanInfo = ""; TextView scanView;
     LinearLayout feed; boolean watching;
     TextView status, step, timer, mode, log; Ui.Wave wave; ScrollView logBox;
     File apk, pending, saving, installing; String openPkg;
@@ -273,6 +273,7 @@ public class MainActivity extends Activity implements Builder.Log {
         }
         list.addView(bar, ui.margin(12));
         list.addView(ui.pill(scanning ? "Memuat..." : "Muat ulang", Ui.BOX, Ui.ON, x -> scan()), ui.margin(8));
+        if (scanning) { scanView = ui.text(scanInfo, 13, Ui.MUTED, false); list.addView(scanView, ui.margin(10)); }
         if (remote == null) { if (!scanning) scan(); return; }
         int shown = 0;
         for (Monitor.Item i : remote) if (in(i, group)) { list.addView(row(i, false), ui.margin(10)); shown++; }
@@ -288,12 +289,16 @@ public class MainActivity extends Activity implements Builder.Log {
     void scan() {
         if (token().isEmpty()) { askToken(); return; }
         if (scanning) return;
-        scanning = true;
+        scanning = true; scanInfo = "Menghubungi GitHub...";
         if (tab == 2) showRemote();
         new Thread(() -> {
             List<Monitor.Item> all = new ArrayList<>(); String failed = null;
-            for (String t : tokens())
-                try { all.addAll(new Monitor(this, t, s -> {}).latest(true)); } catch (Exception e) { failed = e.getMessage(); }
+            List<String> keys = tokens();
+            for (int k = 0; k < keys.size(); k++) {
+                String account = "Akun " + (k + 1) + "/" + keys.size() + " • ";
+                Builder.Log info = s -> runOnUiThread(() -> { scanInfo = account + s; if (scanView != null) scanView.setText(scanInfo); });
+                try { all.addAll(new Monitor(this, keys.get(k), info).latest(true)); } catch (Exception e) { failed = e.getMessage(); }
+            }
             all.sort((a, b) -> b.pushed.compareTo(a.pushed));
             final String err = failed;
             runOnUiThread(() -> {
@@ -411,7 +416,7 @@ public class MainActivity extends Activity implements Builder.Log {
         String recent = java.time.Instant.now().minusSeconds(3600).toString();
         for (Monitor.Item i : res) {
             busy |= i.busy;
-            if (i.busy || i.done.compareTo(recent) > 0) feed.addView(row(i, true), ui.margin(8));
+            if (i.busy || i.done.compareTo(recent) > 0) feed.addView(row(i, false), ui.margin(8));
         }
         if (feed.getChildCount() == 0) feed.addView(ui.text("Tidak ada proses. Daftar lengkap ada di tab GitHub.", 13, Ui.MUTED, false), ui.margin(12));
         wave.running(busy, busy ? 0 : 1);

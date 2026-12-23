@@ -17,29 +17,35 @@ class Monitor extends Gh {
     List<Item> latest(boolean all) throws Exception {
         List<Item> out = new ArrayList<>();
         String since = java.time.Instant.now().minusSeconds(86400).toString();
+        List<JSONObject> repos = new ArrayList<>();
         for (int page = 1; page <= (all ? 10 : 1); page++) {
-        JSONArray repos = new JSONArray(text(API + "/user/repos?per_page=50&sort=pushed&page=" + page));
-        for (int k = 0; k < repos.length(); k++) {
-            JSONObject r = repos.getJSONObject(k);
+            log.add("Mengambil daftar repo (halaman " + page + ")...");
+            JSONArray a = new JSONArray(text(API + "/user/repos?per_page=50&sort=pushed&page=" + page));
+            for (int k = 0; k < a.length(); k++) repos.add(a.getJSONObject(k));
+            if (a.length() < 50) break;
+        }
+        for (int k = 0; k < repos.size(); k++) {
+            JSONObject r = repos.get(k);
             String pushed = r.optString("pushed_at");
-            if (!all && k >= 3 && pushed.compareTo(since) < 0) break;
+            if (!all && k >= 10 && pushed.compareTo(since) < 0) break;
             if (r.getString("name").equals(REPO)) continue;
+            log.add("Memeriksa repo " + (k + 1) + "/" + repos.size() + "\n" + r.getString("full_name"));
             try { out.add(check(r, pushed)); }
             catch (Exception e) {
                 Item i = new Item();
-                i.repo = r.getString("full_name"); i.pushed = pushed; i.token = token; i.text = "⚠️ Gagal dicek, dicoba lagi";
+                i.repo = r.getString("full_name"); i.pushed = pushed; i.token = token; i.text = "⚠️ Gagal dicek (izin Actions: read / kuota API)";
                 out.add(i);
             }
-        }
-        if (repos.length() < 50) break;
         }
         return out;
     }
 
     Item check(JSONObject r, String pushed) throws Exception {
         String full = r.getString("full_name");
-        JSONObject run = json("GET", API + "/repos/" + full + "/actions/runs?per_page=1", null)
-                .getJSONArray("workflow_runs").optJSONObject(0);
+        JSONArray runs = json("GET", API + "/repos/" + full + "/actions/runs?per_page=10", null).getJSONArray("workflow_runs");
+        JSONObject run = runs.optJSONObject(0);
+        for (int k = 0; k < runs.length(); k++) // utamakan yang masih berjalan
+            if (!runs.getJSONObject(k).getString("status").equals("completed")) { run = runs.getJSONObject(k); break; }
         boolean busy = run != null && !run.getString("status").equals("completed");
         String key = token.hashCode() + full + pushed + (run == null ? "" : run.getLong("id") + run.optString("conclusion"));
         Item i = busy ? null : cache.get(key);
@@ -62,7 +68,7 @@ class Monitor extends Gh {
         if (!home.isEmpty()) i.links.put(home.startsWith("http") ? home : "https://" + home, "Website");
         if (r.optBoolean("has_pages")) i.links.put(pages(r), "GitHub Pages");
         String deploy = deployments(full, i.links);
-        if (deploy.equals("busy")) i.busy = true;
+        if (deploy.equals("busy") || pending(full, r.optString("default_branch", "main"))) i.busy = true;
         releases(full, i.apks);
         artifacts(full, i.apks);
         files(full, r.optString("default_branch", "main"), i.apks);
@@ -84,6 +90,14 @@ class Monitor extends Gh {
         boolean fresh = pushed.compareTo(java.time.Instant.now().minusSeconds(600).toString()) > 0;
         if (!i.busy && !fresh) cache.put(key, i);
         return i;
+    }
+
+    // proses di luar Actions (mis. Vercel) yang melapor lewat status commit
+    boolean pending(String full, String branch) {
+        try {
+            JSONObject x = json("GET", API + "/repos/" + full + "/commits/" + android.net.Uri.encode(branch) + "/status", null);
+            return x.optInt("total_count") > 0 && "pending".equals(x.optString("state"));
+        } catch (Exception e) { return false; }
     }
 
     static long millis(String iso) {
